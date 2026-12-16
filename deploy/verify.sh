@@ -17,6 +17,7 @@ sudo systemctl stop autocfdns
 sudo test -s /var/lib/autocfdns/config.yaml
 sudo find /var/lib/autocfdns/backups -name autocfdns.db | grep autocfdns.db
 docker build -t ghcr.io/gxbrave/auto-cfdns:latest .
+bash deploy/check-mount.sh
 docker compose up -d --pull never
 trap 'docker compose logs; docker compose down -v' EXIT
 curl -fsS --retry 10 --retry-delay 1 --retry-all-errors --max-time 4 http://127.0.0.1:8080/healthz

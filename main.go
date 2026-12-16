@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -15,6 +16,22 @@ import (
 )
 
 var version = "dev"
+
+func dataError(err error) error {
+	if errors.Is(err, syscall.EROFS) {
+		return fmt.Errorf("%w。数据目录为只读，请检查文件系统和挂载参数，确保数据目录可写", err)
+	}
+	if errors.Is(err, os.ErrPermission) {
+		var pathErr *os.PathError
+		if errors.As(err, &pathErr) && filepath.Base(pathErr.Path) == ".lock" {
+			if info, statErr := os.Lstat(pathErr.Path); statErr == nil && info.Mode().IsRegular() {
+				return fmt.Errorf("%w。当前 UID:GID 为 %d:%d，无法读写已有的 .lock，请停服后检查该文件和数据目录的归属及权限", err, os.Geteuid(), os.Getegid())
+			}
+		}
+		return fmt.Errorf("%w。当前 UID:GID 为 %d:%d，请检查数据目录和已有文件的访问权限。使用 Docker 时，请在宿主机准备可写的挂载目录，详见 README 的「挂载宿主机目录」", err, os.Geteuid(), os.Getegid())
+	}
+	return err
+}
 
 func main() {
 	syscall.Umask(0077)
@@ -31,7 +48,7 @@ func main() {
 	}
 	root, e := filepath.Abs(*dir)
 	must(e)
-	must(os.MkdirAll(root, 0700))
+	must(dataError(os.MkdirAll(root, 0700)))
 	file := filepath.Join(root, "config.yaml")
 	if *token {
 		b, e := os.ReadFile(filepath.Join(root, "setup-token"))
@@ -46,10 +63,13 @@ func main() {
 		return
 	}
 	lock, e := os.OpenFile(filepath.Join(root, ".lock"), os.O_CREATE|os.O_RDWR, 0600)
-	must(e)
+	must(dataError(e))
 	defer lock.Close()
-	if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
-		log.Fatal("数据目录已被占用")
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			log.Fatal("数据目录已被占用，请检查是否有其他实例正在使用该目录")
+		}
+		log.Fatalf("无法锁定 %s，%v", lock.Name(), err)
 	}
 	if _, e := os.Stat(file); os.IsNotExist(e) {
 		cfg := defaults()
@@ -58,9 +78,9 @@ func main() {
 		}
 		b, e := marshalConfig(cfg, nil)
 		must(e)
-		must(writeFile(file, b))
+		must(dataError(writeFile(file, b)))
 	}
-	must(os.Chmod(file, 0600))
+	must(dataError(os.Chmod(file, 0600)))
 	for _, p := range []string{".acf-task-*", ".save-*"} {
 		paths, _ := filepath.Glob(filepath.Join(root, p))
 		for _, f := range paths {
@@ -72,7 +92,7 @@ func main() {
 	exe, e := os.Executable()
 	must(e)
 	a, e := openApp(root, filepath.Join(filepath.Dir(exe), "cfst"))
-	must(e)
+	must(dataError(e))
 	if *reset {
 		_, e = a.db.Exec("DELETE FROM admin; DELETE FROM sessions")
 		must(e)

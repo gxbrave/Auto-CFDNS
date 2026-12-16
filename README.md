@@ -21,7 +21,43 @@ services:
 docker exec auto-cfdns /opt/autocfdns/autocfdns -data /data -setup-token
 ```
 
-镜像使用普通用户和 Docker 默认网络。无需额外授权即可在支持无特权 ICMP 的 Docker 环境中 Ping。默认配置由镜像声明 `/data` 匿名卷。重启和原地升级会保留它。**执行 `docker compose down` 后再启动不会自动关联旧匿名卷。** 长期部署建议在服务下加一行 `volumes: ["./data:/data"]`，首次启动前用 `sudo install -d -m 700 -o 10001 -g 10001 ./data` 准备目录。
+镜像全程以普通用户 `10001:10001` 运行，使用 Docker 默认网络。在支持无特权 ICMP 的 Docker 环境中无需额外授权即可 Ping。默认配置由镜像声明 `/data` 匿名卷。重启和原地升级会保留它。**执行 `docker compose down` 后再启动不会自动关联旧匿名卷。** 长期部署建议在首次启动前按下节挂载宿主机目录。已有匿名卷时请先停服并备份数据，避免新挂载遮住原有配置。
+
+### 挂载宿主机目录
+
+在上面的 `autocfdns` 服务下增加一行 `volumes: ["./data:/data"]`，与 `ports` 同级。以下命令适用于常规 Linux Docker。请在 Compose 文件所在目录运行，并将 `./data` 换成实际挂载路径。
+
+**首次启动或 Docker 已自动创建空目录时**，先准备应用专用目录。即使目录已存在，`install -d` 也会设置目录本身的归属和权限，保留目录中的文件。
+
+```sh
+sudo install -d -m 700 -o 10001 -g 10001 ./data
+docker compose up -d
+docker compose logs --tail=10 autocfdns
+```
+
+**出现 `open /data/.lock: permission denied` 时**，服务在启动阶段无法创建或打开进程锁。宿主机目录挂载到 `/data` 后会覆盖镜像中原有的目录权限。先确认挂载源和写权限，再检查现有文件。
+
+```sh
+docker inspect auto-cfdns --format '{{range .Mounts}}{{println .Source "->" .Destination "rw=" .RW}}{{end}}'
+sudo ls -lan ./data
+```
+
+- 如果目录为空且属于 `0:0`，执行上面的首次启动命令。若容器正反复重启，先执行 `docker compose stop autocfdns`。
+- 如果已有数据，先停服并备份。确认目录专用于 Auto-CFDNS 后，执行 `sudo chown -Rh 10001:10001 ./data` 和 `sudo chmod 700 ./data`，再执行 `docker compose up -d`。不要删除 `.lock` 或把含密钥的目录设为全员可写。
+- 如果 `rw=false`，请取消该数据目录的只读挂载。使用 rootless Docker 或用户命名空间映射时，请按实际映射后的宿主机 UID/GID 设置归属。启用 SELinux 的主机还需检查目录安全标签。
+
+### 群晖 DSM / Container Manager
+
+打开容器的存储空间设置，确认映射到 `/data` 的文件夹允许读写。使用相对路径时，先用上面的 `docker inspect` 命令核对实际路径。以下示例假设首次部署，专用空目录为 `/volume1/docker/auto-cfdns/data`。
+
+在 Container Manager 停止项目，通过 SSH 登录 DSM，在宿主机上执行以下命令，再启动项目。
+
+```sh
+DATA=/volume1/docker/auto-cfdns/data
+sudo mkdir -p "$DATA" && sudo chown 10001:10001 "$DATA" && sudo chmod 700 "$DATA"
+```
+
+这里的 `sudo` 仅用于准备宿主机目录，容器继续使用默认用户。**仅调整专用数据子目录，不要更改整个共享文件夹。** 如果仍然报错，请检查 File Station 中该文件夹的「属性 → 权限」和继承的拒绝规则。若使用 DSM 专用普通账户管理 ACL，可通过 `id 用户名` 确认其数字 UID、GID，给该账户授予专用文件夹的读写权限，并在 Compose 服务中指定匹配的 `user: "UID:GID"`。更换身份前需核对已有文件的所有权。
 
 ## Linux 一键安装
 
