@@ -6,6 +6,14 @@ export function notify(message: string) {
   clearTimeout(timer);
   timer = window.setTimeout(() => (toast.value = ""), 3200);
 }
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
 export async function api(path: string, data?: unknown, rev?: string) {
   const r = await fetch("/api/" + path, {
     method: rev ? "PUT" : data === undefined ? "GET" : "POST",
@@ -19,7 +27,7 @@ export async function api(path: string, data?: unknown, rev?: string) {
   const body = await r.json();
   if (!r.ok) {
     if (r.status === 401 && !path.startsWith("auth/")) location.reload();
-    throw Error(body.error || "请求失败");
+    throw new ApiError(r.status, body.error || "请求失败");
   }
   return body;
 }

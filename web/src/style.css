@@ -270,9 +270,64 @@ i {
   background: #f8bc55;
 }
 header {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  flex-wrap: nowrap;
   background: white;
   border-bottom: 1px solid var(--line);
   padding: 14px clamp(18px, 4vw, 62px);
+}
+header .muted {
+  white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+}
+header .actions {
+  position: relative;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+}
+.save-state {
+  border: 0;
+  background: none;
+  color: var(--teal);
+  padding: 6px;
+  gap: 5px;
+  font-weight: 500;
+  width: 148px;
+  height: 34px;
+}
+.save-state:disabled {
+  cursor: default;
+  opacity: 1;
+}
+.save-state.pending {
+  color: var(--muted);
+}
+.save-state.attention {
+  background: #fff6e6;
+  color: #93520a;
+}
+.save-state.problem {
+  background: #fff0f0;
+  color: #b82932;
+}
+.save-detail {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  width: min(330px, calc(100vw - 28px));
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: white;
+  padding: 16px 18px;
+  box-shadow: 0 10px 32px #17354721;
+  overflow-wrap: anywhere;
+}
+.save-detail p {
+  margin: 6px 0 10px;
+  color: #3c5362;
 }
 .workspace {
   max-width: 1220px;
@@ -505,7 +560,6 @@ th {
   background: #fff6e6;
   color: #93520a;
 }
-section.warning,
 .task {
   margin-bottom: 20px;
 }
@@ -674,6 +728,23 @@ section.warning,
   }
   .access {
     padding: 24px;
+  }
+}
+@media (max-width: 415px) {
+  header .muted {
+    display: none;
+  }
+  header .actions {
+    width: 100%;
+  }
+  header .save-state {
+    flex: 1;
+    font-size: 12px;
+    padding: 4px;
+    gap: 3px;
+  }
+  header .actions > button:not(.save-state) {
+    padding-inline: 9px;
   }
 }
 @media (prefers-reduced-motion: reduce) {

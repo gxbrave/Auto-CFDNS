@@ -24,6 +24,9 @@ import {
   Zap,
   GripVertical,
   CheckCircle,
+  CircleAlert,
+  PencilLine,
+  ChevronDown,
   Trash2,
   Play,
   Lock,
@@ -39,13 +42,15 @@ import {
   notify,
   toast,
   params,
-  lines,
+  ApiError,
   time,
   uid,
   levels,
   intervalParts,
   changeInterval,
 } from "./client";
+import { missingField, savedProviders } from "./draft";
+import LinesInput from "./LinesInput.vue";
 import Records from "./Records.vue";
 const tabs = [
   "触发设置",
@@ -72,7 +77,10 @@ const tab = ref(0),
 const error = ref(""),
   busy = ref(false),
   restarting = ref(false),
-  saveError = ref(""),
+  saveError = ref<ApiError>(),
+  editing = ref(false),
+  showDetails = ref(false),
+  providers = ref(new Map<string, string>()),
   dirty = ref(false),
   lockout = ref(false),
   online = ref(false);
@@ -94,7 +102,53 @@ const active = computed(
   () => cfg.value?.triggers.filter((t: any) => t.enabled).length,
 );
 const progress = computed(() => status.value?.progress);
-const pending = computed(() => dirty.value || status.value?.pending);
+const missing = computed(() =>
+  dirty.value && !editing.value ? missingField(cfg.value, providers.value) : "",
+);
+const detail = computed(
+  () =>
+    saveError.value?.message ||
+    missing.value ||
+    (lockout.value
+      ? "新的访问限制可能使当前 IP 无法登录，请检查系统设置。"
+      : ""),
+);
+const saveLabel = computed(() => {
+  if (saveError.value)
+    return saveError.value.status === 400 ? "请检查配置" : "保存失败";
+  if (editing.value) return "正在编辑";
+  if (missing.value) return "待补全";
+  if (dirty.value) return "保存中…";
+  if (lockout.value) return "请检查访问限制";
+  return status.value?.pending ? "已保存，待重启" : "配置已生效";
+});
+function scheduleSave() {
+  clearTimeout(timer);
+  if (dirty.value && !editing.value && !saveError.value)
+    timer = window.setTimeout(flush, 500);
+}
+function startEdit(e: Event) {
+  const el = e.target;
+  if (
+    !(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) ||
+    el.type === "checkbox" ||
+    el.closest("form, .interval") ||
+    tab.value === 3 ||
+    tab.value === 4
+  )
+    return;
+  editing.value = true;
+  clearTimeout(timer);
+}
+function endEdit() {
+  if (!editing.value) return;
+  editing.value = false;
+  scheduleSave();
+}
+function commitInput(e: KeyboardEvent) {
+  if (editing.value && !e.isComposing && e.target instanceof HTMLInputElement)
+    e.target.blur();
+}
 function updateStatus(v: any) {
   if (status.value?.boot && v.boot !== status.value.boot && !dirty.value)
     location.reload();
@@ -108,6 +162,7 @@ async function load() {
   data.config.auth.allowed_ips ??= [];
   data.config.auth.trusted_proxies ??= [];
   rev = data.rev;
+  providers.value = savedProviders(data.config);
   presets.value = data.presets;
   updateStatus(await api("status"));
   cfg.value = data.config;
@@ -118,9 +173,9 @@ async function load() {
     () => {
       dirty.value = true;
       seq++;
-      saveError.value = "";
-      clearTimeout(timer);
-      timer = window.setTimeout(flush, 500);
+      saveError.value = undefined;
+      showDetails.value = false;
+      scheduleSave();
     },
     { deep: true, flush: "sync" },
   );
@@ -145,25 +200,42 @@ async function flush() {
     if (dirty.value && !saveError.value) await flush();
     return;
   }
-  if (!dirty.value) return;
+  if (!dirty.value || editing.value || missing.value || saveError.value) return;
   const id = seq;
+  const submitted = savedProviders(cfg.value);
   saving = (async () => {
     try {
       const r = await api("config", cfg.value, rev);
       rev = r.rev;
+      providers.value = submitted;
       lockout.value = r.lockout;
       if (seq === id) {
         dirty.value = false;
-        saveError.value = "";
         status.value.pending = true;
-        notify("已保存，重启后生效");
+        showDetails.value = r.lockout;
       }
     } catch (e: any) {
-      if (seq === id) saveError.value = e.message;
+      if (seq !== id) return;
+      saveError.value =
+        e instanceof ApiError
+          ? e
+          : new ApiError(0, "无法连接服务，请检查网络后重试。");
+      showDetails.value = saveError.value.status !== 400;
     }
   })();
   await saving;
   saving = null;
+}
+function retrySave() {
+  saveError.value = undefined;
+  showDetails.value = false;
+  void flush();
+}
+async function requireSaved() {
+  await flush();
+  if (!dirty.value) return true;
+  showDetails.value = true;
+  return false;
 }
 function guard(e: BeforeUnloadEvent) {
   if (dirty.value) {
@@ -182,6 +254,7 @@ onMounted(async () => {
 });
 onBeforeUnmount(() => {
   events?.close();
+  clearTimeout(timer);
   window.removeEventListener("beforeunload", guard);
 });
 async function login(action: string) {
@@ -209,8 +282,7 @@ async function login(action: string) {
   }
 }
 async function restart() {
-  await flush();
-  if (dirty.value) return notify(saveError.value);
+  if (!(await requireSaved())) return;
   if (
     !confirm(
       "确定重启服务并应用当前配置？" +
@@ -335,8 +407,7 @@ function addDNS() {
   });
 }
 async function inspect(id: string) {
-  await flush();
-  if (dirty.value) return notify(saveError.value);
+  if (!(await requireSaved())) return;
   preview.value[id] = [];
   try {
     preview.value[id] = await api("dns/preview", { id });
@@ -347,7 +418,12 @@ async function inspect(id: string) {
 }
 </script>
 <template>
-  <div class="shell" v-if="cfg">
+  <div
+    class="shell"
+    v-if="cfg"
+    @click="showDetails = false"
+    @keydown.esc="showDetails = false"
+  >
     <aside>
       <div class="brand">
         <span class="mark"><Network /></span>Auto-CFDNS
@@ -375,15 +451,43 @@ async function inspect(id: string) {
       <header>
         <span class="muted"><ShieldCheck /> {{ auth.user }}</span>
         <div class="actions">
-          <small :class="{ warm: pending }">{{
-            saveError
-              ? "未保存"
-              : dirty
-                ? "正在编辑…"
-                : pending
-                  ? "已保存，待重启"
-                  : "配置已生效"
-          }}</small>
+          <button
+            class="save-state"
+            :class="{
+              problem: saveError,
+              attention: detail && !saveError,
+              pending: !detail && (dirty || status.pending),
+            }"
+            :disabled="!detail"
+            :aria-expanded="detail ? showDetails : undefined"
+            @click.stop="showDetails = !showDetails"
+          >
+            <CircleAlert v-if="detail" />
+            <PencilLine v-else-if="dirty" />
+            <CheckCircle v-else />
+            <span aria-live="polite">{{ saveLabel }}</span>
+            <ChevronDown v-if="detail" />
+          </button>
+          <Transition name="fade">
+            <div
+              v-if="detail && showDetails"
+              class="save-detail"
+              role="status"
+              @click.stop
+            >
+              <strong>{{ saveLabel }}</strong>
+              <p>{{ detail }}</p>
+              <button
+                v-if="saveError && saveError.status !== 400"
+                @click="retrySave"
+              >
+                重试保存
+              </button>
+              <small v-else-if="dirty"
+                >修改暂留在当前页面，补全后自动保存。</small
+              >
+            </div>
+          </Transition>
           <button class="primary" @click="restart" :disabled="restarting">
             <RotateCw :class="{ spin: restarting }" />{{
               restarting ? "等待重启" : "重启服务"
@@ -398,13 +502,12 @@ async function inspect(id: string) {
           </button>
         </div>
       </header>
-      <div class="workspace">
-        <section v-if="saveError || lockout" class="warning">
-          {{
-            saveError || "新的访问限制可能使当前 IP 无法登录，请检查系统设置。"
-          }}
-          <button v-if="saveError" @click="flush">重试保存</button>
-        </section>
+      <div
+        class="workspace"
+        @input.capture="startEdit"
+        @focusout="endEdit"
+        @keydown.enter="commitInput"
+      >
         <div class="heading">
           <div>
             <h1>{{ tabs[tab] }}</h1>
@@ -665,16 +768,11 @@ async function inspect(id: string) {
                   <h3>自定义 IP 列表</h3>
                   <button @click="count">预估数量</button>
                 </div>
-                <textarea
+                <LinesInput
                   rows="5"
-                  :value="opt.custom_ip_ranges.join('\n')"
+                  v-model="opt.custom_ip_ranges"
                   placeholder="每行一个 IPv4 或 CIDR"
-                  @change="
-                    opt.custom_ip_ranges = lines(
-                      ($event.target as HTMLTextAreaElement).value,
-                    );
-                    ipCount = 0;
-                  "
+                  @input="ipCount = 0"
                 />
                 <small
                   >与内置列表合并去重。CIDR 随机抽样，单 IP 全部保留。{{
@@ -745,30 +843,37 @@ async function inspect(id: string) {
                         type="password"
                         v-model="d.api_token"
                         autocomplete="new-password"
-                        placeholder="已配置时留空保留"
+                        :placeholder="
+                          providers.get(d.id) === d.provider
+                            ? '已配置，留空保留'
+                            : '请填写'
+                        "
                     /></label>
                     <template v-else
                       ><label
                         >AccessKey ID<input
                           type="password"
                           v-model="d.access_key_id"
-                          placeholder="已配置时留空保留" /></label
+                          :placeholder="
+                            providers.get(d.id) === d.provider
+                              ? '已配置，留空保留'
+                              : '请填写'
+                          " /></label
                       ><label
                         >AccessKey Secret<input
                           type="password"
                           v-model="d.access_key_secret"
-                          placeholder="已配置时留空保留" /></label
+                          :placeholder="
+                            providers.get(d.id) === d.provider
+                              ? '已配置，留空保留'
+                              : '请填写'
+                          " /></label
                     ></template>
                   </div>
                   <label
-                    >解析域名<textarea
+                    >解析域名<LinesInput
                       rows="3"
-                      :value="d.domains.join('\n')"
-                      @change="
-                        d.domains = lines(
-                          ($event.target as HTMLTextAreaElement).value,
-                        )
-                      "
+                      v-model="d.domains"
                       placeholder="每行一个完整域名"
                     />
                   </label>
@@ -842,26 +947,16 @@ async function inspect(id: string) {
                   ><label>时区<input v-model="cfg.server.timezone" /></label>
                 </div>
                 <label
-                  >允许访问的 IP<textarea
+                  >允许访问的 IP<LinesInput
                     rows="3"
-                    :value="cfg.auth.allowed_ips.join('\n')"
-                    @change="
-                      cfg.auth.allowed_ips = lines(
-                        ($event.target as HTMLTextAreaElement).value,
-                      )
-                    "
+                    v-model="cfg.auth.allowed_ips"
                     placeholder="每行一个 IPv4 或 CIDR，留空表示不限制"
                   />
                 </label>
                 <label
-                  >可信代理<textarea
+                  >可信代理<LinesInput
                     rows="2"
-                    :value="cfg.auth.trusted_proxies.join('\n')"
-                    @change="
-                      cfg.auth.trusted_proxies = lines(
-                        ($event.target as HTMLTextAreaElement).value,
-                      )
-                    "
+                    v-model="cfg.auth.trusted_proxies"
                     placeholder="仅信任这些反向代理提供的转发头"
                   />
                 </label>

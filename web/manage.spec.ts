@@ -50,12 +50,70 @@ test("初始化、六个页面、自动保存、重启和改密", async ({ page,
     await page.locator(".endpoint").first().getByLabel("下移地址").click();
     await page.getByText("预估数量").click();
     await expect(page.getByText(/本轮预估/)).toBeVisible();
+    const state = page.locator(".save-state");
+    const detail = page.locator(".save-detail");
+    await expect(state).toHaveText("已保存，待重启");
+    let writes = 0;
+    page.on("request", (req) => {
+      if (req.method() === "PUT" && req.url() === url + "/api/config") writes++;
+    });
+    await page.getByText("添加地址").click();
+    await expect(state).toHaveText("待补全");
+    await page.waitForTimeout(650);
+    expect(writes).toBe(0);
+    await page.getByLabel("移除地址").last().click();
+    await expect(state).toHaveText("已保存，待重启");
+    writes = 0;
     await nav("解析设置");
     await page.getByText("添加解析卡片").click();
+    await expect(state).toHaveText("待补全");
+    await page.waitForTimeout(650);
+    await expect(detail).toHaveCount(0);
+    const field = page.locator("textarea");
+    const position = () =>
+      field.evaluate((el) => el.getBoundingClientRect().top + window.scrollY);
+    const initialY = await position();
+    await state.click();
+    await expect(detail).toContainText("解析域名");
+    expect(await position()).toBe(initialY);
+    await page.getByText("重启服务").click();
+    await expect(detail).toContainText("解析域名");
+    await field.fill("example.org");
+    await field.blur();
+    await page.getByText("只读预检").click();
+    await expect(detail).toContainText("API Token");
     const secret = randomBytes(20).toString("hex");
-    await page.locator("input[type=password]").fill(secret);
-    await page.locator("textarea").fill("example.org\nwww.example.org");
-    await page.locator("textarea").blur();
+    const token = page.locator("input[type=password]");
+    await token.fill(secret.slice(0, 8));
+    await page.waitForTimeout(700);
+    await expect(state).toHaveText("正在编辑");
+    expect(writes).toBe(0);
+    await token.fill(secret);
+    await field.fill("example.org\nwww.example.org");
+    await page.waitForTimeout(700);
+    expect(writes).toBe(0);
+    await field.blur();
+    await expect(state).toHaveText("已保存，待重启");
+    expect(writes).toBe(1);
+    expect(await position()).toBe(initialY);
+    const ttl = page.getByPlaceholder("auto", { exact: true });
+    await ttl.fill("1");
+    await ttl.press("Enter");
+    await expect(state).toHaveText("请检查配置");
+    await expect(detail).toHaveCount(0);
+    await state.click();
+    await expect(detail).toContainText("TTL");
+    expect(await position()).toBe(initialY);
+    await page.route("**/api/config", (route) => route.abort(), { times: 1 });
+    await ttl.fill("300");
+    await ttl.blur();
+    await expect(state).toHaveText("保存失败");
+    await expect(detail).toContainText("无法连接服务");
+    expect(await position()).toBe(initialY);
+    await detail.getByText("重试保存").click();
+    await expect(state).toHaveText("已保存，待重启");
+    await expect(detail).toHaveCount(0);
+    expect(await position()).toBe(initialY);
     await expect
       .poll(() => fs.readFileSync(path.join(data, "config.yaml"), "utf8"))
       .toContain("www.example.org");
@@ -66,6 +124,14 @@ test("初始化、六个页面、自动保存、重启和改密", async ({ page,
     await page.getByText("重启服务").click();
     await expect(page.getByText("配置已生效")).toBeVisible({ timeout: 12000 });
     await expect(page.getByText("Admin", { exact: true })).toBeVisible();
+    await nav("解析设置");
+    await expect(token).toHaveValue("");
+    await ttl.fill("600");
+    await ttl.press("Enter");
+    await expect(state).toHaveText("已保存，待重启");
+    expect(fs.readFileSync(path.join(data, "config.yaml"), "utf8")).toContain(
+      secret,
+    );
     await nav("解析历史");
     await expect(page.getByText("暂无历史记录")).toBeVisible();
     await nav("系统日志");
@@ -93,6 +159,25 @@ test("初始化、六个页面、自动保存、重启和改密", async ({ page,
         name,
       ).toBeLessThanOrEqual(375);
     }
+    const retention = page.getByLabel("日志保留天数");
+    const fieldY = () =>
+      retention.evaluate(
+        (el) => el.getBoundingClientRect().top + window.scrollY,
+      );
+    const mobileY = await fieldY();
+    await retention.fill("");
+    await retention.blur();
+    await expect(state).toHaveText("待补全");
+    await state.click();
+    await expect(detail).toContainText("保留天数");
+    expect(await fieldY()).toBe(mobileY);
+    expect(
+      await page.evaluate(() => document.body.scrollWidth),
+    ).toBeLessThanOrEqual(375);
+    await retention.fill("31");
+    await retention.press("Enter");
+    await expect(state).toHaveText("已保存，待重启");
+    expect(await fieldY()).toBe(mobileY);
     expect(errors).toEqual([]);
   } finally {
     await page.close();
