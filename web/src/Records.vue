@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref, computed, watch } from "vue";
+import DownloadTable from "./DownloadTable.vue";
 import { Copy, Search, Download, Inbox } from "lucide-vue-next";
 import { api, time, levels, copy, statuses, notify } from "./client";
 const props = defineProps<{
@@ -8,6 +9,7 @@ const props = defineProps<{
   cfg: any;
   event: any;
 }>();
+const batch = ref(0);
 const date = ref(""),
   id = ref(""),
   keyword = ref(""),
@@ -36,8 +38,11 @@ async function search(first = false) {
     else {
       if (first) await list();
       data.value = await api(
-        "history/runs/" + (first ? "latest" : id.value || "empty"),
+        "history/runs/" +
+          (first ? "latest" : id.value || "empty") +
+          "?summary=1",
       );
+      batch.value = Math.max(0, (data.value?.Batches?.length || 0) - 1);
       if (first && data.value) {
         id.value = data.value.ID;
         if (!runs.value.some((r) => r.id === id.value))
@@ -159,8 +164,9 @@ async function changePage(n: number) {
         </div>
       </div>
       <div v-for="(entry, i) in data" :key="i" class="log">
-        <time>{{ time(entry.Time, zone) }}</time
-        ><b :class="entry.Level">{{ entry.Level.toUpperCase() }}</b
+        <time>{{ time(entry.Time, zone) }}</time><b :class="entry.Level">{{
+          entry.Level.toUpperCase()
+        }}</b
         ><span
           >{{ entry.Message }} <small>{{ entry.Task }}</small></span
         >
@@ -193,7 +199,36 @@ async function changePage(n: number) {
           最佳 IP
           <button @click="copy(data.Best)">{{ data.Best }}<Copy /></button>
         </h3>
-        <small v-if="data.Endpoint">{{ data.Endpoint }}</small>
+        <template v-if="data.Batches?.length">
+          <div class="row">
+            <h3>下载明细 · {{ data.Batches[batch].Count }} 条</h3>
+            <select
+              aria-label="测速轮次"
+              v-if="data.Batches.length > 1"
+              v-model.number="batch"
+            >
+              <option v-for="(b, i) in data.Batches" :key="b.ID" :value="i">
+                第 {{ Number(i) + 1 }} 轮 · {{ b.Endpoint }}
+              </option>
+            </select>
+          </div>
+          <small style="overflow-wrap: anywhere"
+            >{{ data.Batches[batch].Endpoint }} · {{ zone }}</small
+          >
+          <DownloadTable
+            :key="data.Batches[batch].ID"
+            :attempt="data.Batches[batch].ID"
+            :count="data.Batches[batch].Count"
+            :run="data.ID"
+            :minimum="data.Options.min_download_speed_mb_per_sec"
+            :best="batch === data.Batches.length - 1 ? data.Best : ''"
+            :zone="zone"
+          />
+          <small
+            >下载明细含未达标的 IP。CSV 和 JSON 导出保留最终优选结果。</small
+          >
+        </template>
+        <small v-else-if="data.Endpoint">{{ data.Endpoint }}</small>
         <div v-if="data.Results?.length" class="scroll">
           <table>
             <thead>

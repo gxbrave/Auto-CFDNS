@@ -70,6 +70,34 @@ test("初始化、六个页面、自动保存、重启和改密", async ({ page,
     await nav("优选设置");
     await expect(page.locator(".endpoint")).toHaveCount(4);
     await page.locator(".endpoint").first().getByLabel("下移地址").click();
+    const urls = await page
+      .locator(".endpoint select")
+      .evaluateAll((els) => els.map((el) => (el as HTMLSelectElement).value));
+    let sent: unknown;
+    await page.route("**/api/optimizer/download", (route) => {
+      sent = route.request().postDataJSON();
+      return route.fulfill({
+        contentType: "application/x-ndjson",
+        body:
+          urls
+            .map((_, Index) =>
+              JSON.stringify({
+                Index,
+                Speed: Index * 3,
+                Elapsed: 1,
+                Bytes: 1048576,
+                Error: Index === 0 ? "HTTP 404" : "",
+              }),
+            )
+            .join("\n") + "\n",
+      });
+    });
+    await page.getByLabel("测试 IP").fill("1.1.1.1");
+    await page.getByLabel("每个地址测速时间").fill("1");
+    await page.getByRole("button", { name: "下载测速", exact: true }).click();
+    await expect(page.locator(".comparison").first()).toContainText("HTTP 404");
+    await expect(page.locator(".comparison").last()).toContainText("9.00 MB/s");
+    expect(sent).toEqual({ ip: "1.1.1.1", seconds: 1, urls });
     await page.getByText("预估数量").click();
     await expect(page.getByText(/本轮预估/)).toBeVisible();
     const state = page.locator(".save-state");

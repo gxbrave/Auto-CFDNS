@@ -25,13 +25,17 @@ func (a *App) status() obj {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	b, e := os.ReadFile(a.file)
-	return obj{"id": a.activeID, "progress": a.current, "last": a.last, "boot": a.boot, "next": maps.Clone(a.next), "restarting": a.stopping, "pending": e != nil || digest(b) != a.rev, "version": version, "ping": a.pingOK, "zone": a.cfg.Server.Zone}
+	return obj{"id": a.activeID, "comparing": a.comparing, "progress": a.current, "last": a.last, "boot": a.boot, "next": maps.Clone(a.next), "restarting": a.stopping, "pending": e != nil || digest(b) != a.rev, "version": version, "ping": a.pingOK, "zone": a.cfg.Server.Zone}
 }
 
 // Fetch a bounded page ending at the requested test number. Older pages
 // keep their position even as new measurements arrive.
 func (a *App) downloads(w writer, r request) {
 	q := r.URL.Query()
+	if q.Has("sort") {
+		a.downloadWindow(w, r)
+		return
+	}
 	end, err := strconv.Atoi(q.Get("end"))
 	a.mu.Lock()
 	p := a.current
@@ -173,6 +177,7 @@ func (a *App) routes() http.Handler {
 		m.HandleFunc(path, func(w writer, r request) { send(w, a.status()) })
 	}
 	m.HandleFunc("GET /api/events", a.stream)
+	m.HandleFunc("POST /api/optimizer/download", a.compareDownloads)
 	m.HandleFunc("GET /api/tasks/downloads", a.downloads)
 	m.HandleFunc("POST /api/system/restart", func(w writer, r request) {
 		a.edit.Lock()
@@ -351,6 +356,14 @@ func (a *App) history(w writer, r request) {
 		send(w, nil)
 		return
 	}
+	if path != "export" && q.Get("summary") == "1" {
+		var run Run
+		if json.Unmarshal([]byte(b), &run) == nil && len(run.Batches) > 0 {
+			run.Results = nil
+			send(w, run)
+			return
+		}
+	}
 	if path == "export" && q.Get("format") == "csv" {
 		var run Run
 		json.Unmarshal([]byte(b), &run)
@@ -358,9 +371,13 @@ func (a *App) history(w writer, r request) {
 		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 		c := csv.NewWriter(w)
 		defer c.Flush()
-		c.Write([]string{"IP", "Sent", "Received", "Loss (%)", "Latency (ms)", "Speed (MB/s)"})
+		c.Write([]string{"IP", "Sent", "Received", "Loss (%)", "Latency (ms)", "Speed (MB/s)", "Completed"})
 		for _, v := range run.Results {
-			c.Write([]string{v.IP, fmt.Sprint(v.Sent), fmt.Sprint(v.Received), fmt.Sprint(v.Loss), fmt.Sprint(v.Latency), fmt.Sprint(v.Speed)})
+			completed := ""
+			if v.Completed > 0 {
+				completed = time.UnixMilli(v.Completed).In(a.loc).Format(time.RFC3339Nano)
+			}
+			c.Write([]string{v.IP, fmt.Sprint(v.Sent), fmt.Sprint(v.Received), fmt.Sprint(v.Loss), fmt.Sprint(v.Latency), fmt.Sprint(v.Speed), completed})
 		}
 		return
 	}

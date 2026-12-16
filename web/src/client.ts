@@ -14,8 +14,14 @@ export class ApiError extends Error {
     super(message);
   }
 }
-export async function api(path: string, data?: unknown, rev?: string) {
+export async function api(
+  path: string,
+  data?: unknown,
+  rev?: string,
+  signal?: AbortSignal,
+) {
   const r = await fetch("/api/" + path, {
+    signal,
     method: rev ? "PUT" : data === undefined ? "GET" : "POST",
     headers: {
       "X-Auto-CFDNS": "1",

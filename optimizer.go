@@ -191,6 +191,7 @@ func measure(ctx context.Context, ip string) (Ping, error) {
 }
 
 type Result struct {
+	Completed            int64
 	IP                   string
 	Sent, Received       int
 	Loss, Latency, Speed float64
@@ -291,6 +292,7 @@ func (p *Progress) readEvent(line string, ips map[string]bool) bool {
 		}
 		row := p.Current
 		row.Speed = speed
+		row.Completed = time.Now().UnixMilli()
 		p.Rows = append(p.Rows, row)
 		p.Downloaded = index
 		if speed > 0 && speed >= p.Minimum {
@@ -390,7 +392,11 @@ func (a *App) optimize(ctx context.Context, r *Run) error {
 		u.RawQuery = ""
 		r.Endpoint = u.String()
 		a.log("info", r.ID, "使用测速地址 "+u.Host)
-		r.Results, e = runEngine(ctx, a.engine, dir, o, s, ips, a.progress)
+		var progress Progress
+		r.Results, e = runEngine(ctx, a.engine, dir, o, s, ips, func(p Progress) { progress = p; a.progress(p) })
+		if err := a.archiveDownloads(r, progress); err != nil {
+			return err
+		}
 		if e != nil {
 			return e
 		}

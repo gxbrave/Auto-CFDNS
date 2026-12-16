@@ -27,6 +27,8 @@ type App struct {
 	cancel                       context.CancelFunc
 	pending                      *Trigger
 	current, last                Progress
+	downloadsView                downloadIndex
+	comparing                    bool
 	activeID                     string
 	next                         map[string]time.Time
 	restart                      chan bool
@@ -42,6 +44,7 @@ type Run struct {
 	Ping                                                     Ping
 	Options                                                  Options
 	Results                                                  []Result
+	Batches                                                  []Batch
 	Changes                                                  []Change
 }
 type Entry struct {
@@ -71,9 +74,10 @@ func openApp(dir, engine string) (*App, error) {
  CREATE TABLE IF NOT EXISTS admin (id INTEGER PRIMARY KEY CHECK(id=1), user TEXT UNIQUE, salt TEXT, hash BLOB);
  CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, expires INTEGER, created INTEGER);
  CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY,start INTEGER,day TEXT,status TEXT,best TEXT,body TEXT);
+ CREATE TABLE IF NOT EXISTS downloads (id TEXT PRIMARY KEY,run TEXT NOT NULL,body BLOB NOT NULL);
  CREATE INDEX IF NOT EXISTS newest ON runs(start DESC);
  UPDATE runs SET status='interrupted',body=json_set(body,'$.Status','interrupted','$.Message','服务意外退出，请检查解析状态') WHERE status='running';
- PRAGMA user_version=1;`)
+ PRAGMA user_version=2;`)
 	if e != nil {
 		db.Close()
 		return nil, e
@@ -124,6 +128,7 @@ func (a *App) clean() {
 	now := time.Now().In(a.loc)
 	a.db.Exec("DELETE FROM sessions WHERE expires<=?", now.Unix())
 	a.db.Exec("DELETE FROM runs WHERE start<? AND status!='running'", now.AddDate(0, 0, -a.cfg.Retention.History).UnixMilli())
+	a.db.Exec("DELETE FROM downloads WHERE run NOT IN (SELECT id FROM runs)")
 	logs, _ := filepath.Glob(filepath.Join(a.dir, "logs", "????-??-??.jsonl"))
 	for _, f := range logs {
 		if filepath.Base(f) < now.AddDate(0, 0, 1-a.cfg.Retention.Logs).Format(time.DateOnly) {
@@ -200,7 +205,7 @@ func (a *App) tick(now time.Time) {
 
 // Called with mu held. Cancellation and promotion to optimization are serialized.
 func (a *App) accept(t Trigger) bool {
-	if a.stopping {
+	if a.stopping || a.comparing {
 		return false
 	}
 	if a.running {

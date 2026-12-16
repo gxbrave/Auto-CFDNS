@@ -53,6 +53,9 @@ import { missingField, savedProviders } from "./draft";
 import LinesInput from "./LinesInput.vue";
 import Records from "./Records.vue";
 import LiveTask from "./LiveTask.vue";
+import Comparison from "./Comparison.vue";
+import { useComparison } from "./compare";
+const comparison = useComparison();
 const live = ref<InstanceType<typeof LiveTask>>();
 const tabs = [
   "触发设置",
@@ -526,6 +529,7 @@ async function inspect(id: string) {
           :p="status.id ? progress : status.last || progress"
           :active="!!status.id"
           :online="online"
+          :zone="status.zone"
         />
         <Transition name="fade" mode="out-in">
           <div :key="tab" class="stack">
@@ -750,6 +754,11 @@ async function inspect(id: string) {
                   </div>
                 </div>
               </article>
+              <Comparison
+                :test="comparison"
+                :endpoints="opt.endpoints"
+                :active="!!status.id || status.comparing"
+              />
               <article>
                 <h3><Activity />测速参数</h3>
                 <div class="grid">

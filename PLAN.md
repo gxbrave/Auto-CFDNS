@@ -241,7 +241,7 @@ Web 启用时强制认证。首次访问提示设置唯一管理员账户和密�
 | 顺序 | 页面 | 关键交互 |
 | --- | --- | --- |
 | 1 | 触发设置 | 卡片式时间、星期、任务类型、启停和下次执行。最后一张操作卡固定提供 ＋／－，可增加或移除末张规则 |
-| 2 | 优选设置 | 长条地址卡片、拖动排序、闪电批测或单测、七项参数、自定义 IPv4/CIDR 多行输入和逐行校验 |
+| 2 | 优选设置 | 长条地址卡片、拖动排序、闪电批测或单测、指定公网 IPv4 按顺序实测所有下载地址、七项参数、自定义 IPv4/CIDR 多行输入和逐行校验 |
 | 3 | 解析设置 | 服务商卡片可增删和排序，换行输入多个域名。突出首卡首域名，标注检测来源和写入范围。展示 TTL、线路、凭据状态、只读预检及多 A 清理提示 |
 | 4 | 解析历史 | 默认最近一次有测速明细的结果，后续仅检测通过的任务不会覆盖。按本地日期选择历史测速记录并点击查询。显示最佳 IP、完整排行、原 IP、逐域名更新和清理结果。每处 IP 附复制图标与反馈，提供 CSV 或 JSON 导出 |
 | 5 | 系统日志 | Debug、Info、Warn、Error，默认 Info。区分写入级别与查看筛选，支持日期、关键字、任务 ID、实时跟随、暂停滚动和文本或 JSON 下载 |
@@ -257,23 +257,24 @@ GET   /api/auth/status
 POST  /api/auth/setup      /api/auth/login      /api/auth/logout
 POST  /api/auth/password
 GET   /api/status          /api/tasks/current   /api/events
-GET   /api/tasks/downloads?attempt=…&end=…
+GET   /api/tasks/downloads?attempt=…&end=…&sort=…&offset=…&desc=…
 GET   /api/config
 PUT   /api/config          (If-Match)
 POST  /api/config/validate /api/system/restart
 GET   /api/optimizer/endpoints
 POST  /api/optimizer/endpoints/test             /api/optimizer/endpoints/test-all
+POST  /api/optimizer/download
 POST  /api/optimizer/validate-ips               /api/dns/preview
 GET   /api/history/dates   /api/history/runs    /api/history/runs/{id}
 GET   /api/history/export  /api/logs            /api/logs/export
 ```
 
-SSE 每秒推送任务进度、当前下载 IP、最近 40 个半秒采样和领先结果，并推送新日志。已测 IP 按测速轮次和截止序号每页读取 25 条，保留到下次任务或服务重启。切换备用地址时创建新轮次。实时样本只供展示，最终解析使用校验后的 CSV。导出按筛选范围流式生成。历史时间按 UTC 保存，界面按运行时区展示。
+SSE 每秒推送任务进度、当前下载 IP、最近 40 个半秒采样和领先结果，并推送新日志。已测列表默认实时更新，可单独暂停。按轮次和截止序号在服务端对全部结果排序，浏览器随滚动位置按需读取最多 96 条。已完成的下载明细和完成时间按轮次写入 SQLite，跟随任务历史保留。切换备用地址时创建新轮次。实时样本只供展示，最终解析使用校验后的 CSV。导出按筛选范围流式生成。历史时间按 UTC 保存，界面按运行时区展示。
 
 | 位置 | 内容与生命周期 |
 | --- | --- |
 | config.yaml | 只存程序运行配置和服务商凭据，文件权限 0600 |
-| autocfdns.db | SQLite WAL，包含 schema_meta、admins、sessions、task_runs、speed_results、dns_updates。记录任务来源、阶段、起止时间、Ping 统计、测速地址与参数、排名、变更前后值、清理记录及错误 |
+| autocfdns.db | SQLite WAL，包含 admin、sessions、runs、downloads。记录任务来源、阶段、起止时间、Ping 统计、测速地址与参数、排名、变更前后值、清理记录及错误 |
 | logs/ | 按日滚动的结构化日志，记录级别、模块、任务 ID 和原因，按需压缩 |
 | 临时工作目录 | 每次运行独立的 IP 文件与 CSV，结束后移除，启动时清除残留 |
 

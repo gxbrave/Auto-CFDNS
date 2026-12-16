@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, ref, shallowRef, watch } from "vue";
 import {
   Activity,
   ChevronRight,
@@ -9,7 +9,8 @@ import {
   Check,
   Radio,
 } from "lucide-vue-next";
-import { api, copy, statuses } from "./client";
+import DownloadTable from "./DownloadTable.vue";
+import { copy, statuses } from "./client";
 
 type Sample = { IP: string; Speed: number; Latency: number; Loss: number };
 type Progress = {
@@ -30,9 +31,22 @@ type Progress = {
   Timeout: number;
   Qualified: number;
 };
-const props = defineProps<{ p: Progress; active: boolean; online: boolean }>();
+const props = defineProps<{
+  p: Progress;
+  active: boolean;
+  online: boolean;
+  zone: string;
+}>();
 const panel = ref<HTMLDialogElement>();
 const open = ref(false);
+const frozen = shallowRef<Progress>();
+const list = computed(() => frozen.value || props.p);
+watch(open, (visible) => {
+  if (!visible) frozen.value = undefined;
+});
+function toggle() {
+  frozen.value = frozen.value ? undefined : props.p;
+}
 function show() {
   panel.value?.showModal();
   open.value = true;
@@ -53,37 +67,6 @@ const points = computed(() => {
     )
     .join(" ");
 });
-const page = ref<{ rows: Sample[]; end: number }>({ rows: [], end: 0 });
-const cursor = ref(0);
-const retry = ref(0);
-const loadError = ref("");
-const end = computed(() => cursor.value || props.p.Downloaded);
-watch(
-  () => props.p.Attempt,
-  () => {
-    cursor.value = 0;
-    page.value = { rows: [], end: 0 };
-  },
-);
-watch(
-  [open, () => props.p.Attempt, end, retry],
-  async ([visible, attempt, to], _, onCleanup) => {
-    let stale = false;
-    onCleanup(() => {
-      stale = true;
-    });
-    loadError.value = "";
-    if (!visible || !attempt || !to) return;
-    try {
-      const data = await api(
-        `tasks/downloads?attempt=${encodeURIComponent(attempt)}&end=${to}`,
-      );
-      if (!stale) page.value = data;
-    } catch (e: any) {
-      if (!stale) loadError.value = e.message;
-    }
-  },
-);
 const copied = ref("");
 async function copyIP(ip: string) {
   if (await copy(ip)) {
@@ -92,11 +75,6 @@ async function copyIP(ip: string) {
       if (copied.value === ip) copied.value = "";
     }, 1500);
   }
-}
-function verdict(row: Sample) {
-  if (row.IP === props.p.Best) return "最佳";
-  if (!row.Speed) return "无有效速度";
-  return row.Speed < props.p.Minimum ? "低于下限" : "达标";
 }
 </script>
 
@@ -211,77 +189,52 @@ function verdict(row: Sample) {
         </button>
         <strong>{{ p.Leader.Speed.toFixed(2) }} MB/s</strong>
       </div>
-      <template v-if="p.Attempt">
+      <template v-if="list.Attempt">
         <div class="row">
-          <h3>已测速 {{ p.Downloaded }}</h3>
+          <div class="actions">
+            <h3>已测速 {{ list.Downloaded }}</h3>
+            <button
+              class="follow"
+              v-if="active || frozen"
+              role="switch"
+              aria-label="实时更新列表"
+              :aria-checked="!frozen"
+              @click="toggle"
+            >
+              <i :class="{ off: frozen }" />实时
+            </button>
+            <small v-if="frozen">{{
+              frozen.Attempt !== p.Attempt
+                ? "已暂停 · " + frozen.Host
+                : "已暂停 · 新增 " + (p.Downloaded - frozen.Downloaded) + " 条"
+            }}</small>
+          </div>
           <small
-            >达标 {{ p.Passed }} / {{ p.Target }} · 下限
-            {{ p.Minimum }} MB/s</small
+            >达标 {{ list.Passed }} / {{ list.Target }} · 下限
+            {{ list.Minimum }} MB/s</small
           >
         </div>
-        <p v-if="loadError">
-          {{ loadError }} <button @click="retry++">重试</button>
-        </p>
-        <div v-else-if="page.rows.length" class="scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>IP 地址</th>
-                <th>最终速度</th>
-                <th>延迟</th>
-                <th>丢包</th>
-                <th>结果</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="r in page.rows" :key="r.IP">
-                <td>
-                  <button class="plain ip" @click="copyIP(r.IP)">
-                    {{ r.IP }}<Check v-if="copied === r.IP" /><Copy v-else />
-                  </button>
-                </td>
-                <td>
-                  <b>{{ r.Speed.toFixed(2) }}</b> MB/s
-                </td>
-                <td>{{ r.Latency.toFixed(2) }} ms</td>
-                <td>{{ r.Loss }}%</td>
-                <td
-                  :class="r.Speed > 0 && r.Speed >= p.Minimum ? 'info' : 'warm'"
-                >
-                  {{ verdict(r) }}
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+        <DownloadTable
+          v-if="open && list.Downloaded"
+          :attempt="list.Attempt"
+          :count="list.Downloaded"
+          :best="list.Best"
+          :minimum="list.Minimum"
+          :paused="!!frozen"
+          :zone="zone"
+        />
         <p v-else>
           {{
-            active
-              ? "每个 IP 下载测速结束后，结果会按完成时间列在这里。"
-              : "本轮没有完成下载测速的 IP。"
+            frozen
+              ? "列表已暂停，打开实时开关查看新增结果。"
+              : active
+                ? "每个 IP 完成下载测速后会自动加入列表。"
+                : "本轮没有完成下载测速的 IP。"
           }}
         </p>
-        <div class="row" v-if="p.Downloaded > 25">
-          <small
-            >第 {{ page.end - page.rows.length + 1 }}–{{ page.end }} 条</small
-          >
-          <div class="actions">
-            <button :disabled="!cursor" @click="cursor = 0">最新</button>
-            <button
-              :disabled="!cursor"
-              @click="
-                cursor = page.end + 25 >= p.Downloaded ? 0 : page.end + 25
-              "
-            >
-              较新
-            </button>
-            <button :disabled="page.end <= 25" @click="cursor = page.end - 25">
-              较早
-            </button>
-          </div>
-        </div>
         <small
-          >列表按完成时间倒序显示。最终速度由测速引擎计算，优选结果以解析历史为准。</small
+          >完成时间按
+          {{ zone }} 显示。点击表头或选择排序，可滚动查看全部结果。</small
         >
       </template>
     </div>
@@ -289,6 +242,20 @@ function verdict(row: Sample) {
 </template>
 
 <style scoped>
+.follow {
+  padding: 5px 10px;
+  background: #eaf8f5;
+  color: var(--teal);
+  border-color: #bcdfd8;
+}
+.follow i {
+  margin: 0;
+}
+.follow[aria-checked="false"] {
+  background: #fff6e6;
+  color: #93520a;
+  border-color: #ffdcab;
+}
 .live-pill {
   position: fixed;
   right: 22px;
@@ -316,7 +283,7 @@ function verdict(row: Sample) {
 .live-panel {
   border: 0;
   border-radius: 20px;
-  width: min(700px, 96vw);
+  width: min(816px, 96vw);
   padding: 0;
   max-width: none;
   max-height: 90dvh;
@@ -422,17 +389,6 @@ button.ip:hover {
   width: 14px;
   height: 14px;
 }
-.scroll {
-  max-height: 38dvh;
-}
-th {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  background: #f4f7fa;
-  font-weight: 500;
-  color: var(--muted);
-}
 @media (max-width: 600px) {
   .live-pill {
     right: 12px;
@@ -462,45 +418,6 @@ th {
   }
   .leader {
     gap: 5px;
-  }
-  table,
-  tbody {
-    display: block;
-  }
-  thead {
-    display: none;
-  }
-  tr {
-    display: grid;
-    grid-template-columns: 1fr auto auto;
-    gap: 4px 10px;
-    padding: 9px 0;
-    border-bottom: 1px solid var(--line);
-  }
-  td {
-    padding: 0;
-    border: none;
-    font-size: 12px;
-    color: var(--muted);
-  }
-  td:first-child {
-    grid-column: 1 / 3;
-    color: inherit;
-    font-size: 14px;
-  }
-  td:nth-child(2) {
-    text-align: right;
-    color: inherit;
-    font-size: 14px;
-  }
-  td:nth-child(3)::before {
-    content: "延迟 ";
-  }
-  td:nth-child(4)::before {
-    content: "丢包 ";
-  }
-  td:last-child {
-    text-align: right;
   }
 }
 </style>
