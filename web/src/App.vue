@@ -52,6 +52,8 @@ import {
 import { missingField, savedProviders } from "./draft";
 import LinesInput from "./LinesInput.vue";
 import Records from "./Records.vue";
+import LiveTask from "./LiveTask.vue";
+const live = ref<InstanceType<typeof LiveTask>>();
 const tabs = [
   "触发设置",
   "优选设置",
@@ -520,14 +522,12 @@ async function inspect(id: string) {
             </button>
           </div>
         </div>
-        <div v-if="status.id" class="task">
-          <Activity />{{ progress.Phase }}
-          <span v-if="progress.Total"
-            >{{ progress.Done }} / {{ progress.Total }} · 超时
-            {{ progress.Timeout }} · 合格 {{ progress.Qualified }} · 已测速
-            {{ progress.Downloaded }}</span
-          >
-        </div>
+        <LiveTask
+          ref="live"
+          :p="status.id ? progress : status.last || progress"
+          :active="!!status.id"
+          :online="online"
+        />
         <Transition name="fade" mode="out-in">
           <div :key="tab" class="stack">
             <template v-if="tab === 0">
@@ -548,8 +548,15 @@ async function inspect(id: string) {
                 </div>
                 <div>
                   <Server /><span
-                    >当前任务<b>{{ progress.Phase || "空闲" }}</b></span
-                  >
+                    >当前任务<b>{{ progress.Phase || "空闲" }}</b>
+                    <button
+                      v-if="status.id || status.last?.Outcome"
+                      class="plain task-link"
+                      @click="live?.show()"
+                    >
+                      {{ status.id ? "实时详情" : "最近任务" }}
+                    </button>
+                  </span>
                 </div>
               </div>
               <p v-if="!status.ping" class="warning">

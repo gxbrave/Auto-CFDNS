@@ -257,6 +257,7 @@ GET   /api/auth/status
 POST  /api/auth/setup      /api/auth/login      /api/auth/logout
 POST  /api/auth/password
 GET   /api/status          /api/tasks/current   /api/events
+GET   /api/tasks/downloads?attempt=…&end=…
 GET   /api/config
 PUT   /api/config          (If-Match)
 POST  /api/config/validate /api/system/restart
@@ -267,7 +268,7 @@ GET   /api/history/dates   /api/history/runs    /api/history/runs/{id}
 GET   /api/history/export  /api/logs            /api/logs/export
 ```
 
-SSE 推送任务阶段、进度、跳过原因、DNS 更新摘要和新日志，重连后重新拉取当前状态。导出按筛选范围流式生成。历史时间按 UTC 保存，界面按运行时区展示。
+SSE 每秒推送任务进度、当前下载 IP、最近 40 个半秒采样和领先结果，并推送新日志。已测 IP 按测速轮次和截止序号每页读取 25 条，保留到下次任务或服务重启。切换备用地址时创建新轮次。实时样本只供展示，最终解析使用校验后的 CSV。导出按筛选范围流式生成。历史时间按 UTC 保存，界面按运行时区展示。
 
 | 位置 | 内容与生命周期 |
 | --- | --- |

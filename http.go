@@ -25,8 +25,33 @@ func (a *App) status() obj {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	b, e := os.ReadFile(a.file)
-	return obj{"id": a.activeID, "progress": a.current, "boot": a.boot, "next": maps.Clone(a.next), "restarting": a.stopping, "pending": e != nil || digest(b) != a.rev, "version": version, "ping": a.pingOK, "zone": a.cfg.Server.Zone}
+	return obj{"id": a.activeID, "progress": a.current, "last": a.last, "boot": a.boot, "next": maps.Clone(a.next), "restarting": a.stopping, "pending": e != nil || digest(b) != a.rev, "version": version, "ping": a.pingOK, "zone": a.cfg.Server.Zone}
 }
+
+// Fetch a bounded page ending at the requested test number. Older pages
+// keep their position even as new measurements arrive.
+func (a *App) downloads(w writer, r request) {
+	q := r.URL.Query()
+	end, err := strconv.Atoi(q.Get("end"))
+	a.mu.Lock()
+	p := a.current
+	if a.activeID == "" {
+		p = a.last
+	}
+	a.mu.Unlock()
+	if p.Attempt == "" || q.Get("attempt") != p.Attempt {
+		fail(w, 409, "测速任务或地址已切换")
+		return
+	}
+	if err != nil || end < 1 || end > len(p.Rows) {
+		fail(w, 400, "测速序号无效")
+		return
+	}
+	rows := slices.Clone(p.Rows[max(0, end-25):end])
+	slices.Reverse(rows)
+	send(w, obj{"rows": rows, "end": end})
+}
+
 func (a *App) stream(w writer, r request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("X-Accel-Buffering", "no")
@@ -148,6 +173,7 @@ func (a *App) routes() http.Handler {
 		m.HandleFunc(path, func(w writer, r request) { send(w, a.status()) })
 	}
 	m.HandleFunc("GET /api/events", a.stream)
+	m.HandleFunc("GET /api/tasks/downloads", a.downloads)
 	m.HandleFunc("POST /api/system/restart", func(w writer, r request) {
 		a.edit.Lock()
 		defer a.edit.Unlock()

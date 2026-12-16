@@ -56,13 +56,19 @@ export async function copy(text: string) {
   } catch {
     const el = document.createElement("textarea");
     el.value = text;
-    document.body.append(el);
+    el.style.position = "fixed";
+    el.style.opacity = "0";
+    (document.querySelector("dialog[open]") || document.body).append(el);
     el.select();
     const done = document.execCommand("copy");
     el.remove();
     if (done) notify("已复制 " + text);
-    else prompt("复制 IP", text);
+    else {
+      prompt("复制 IP", text);
+      return false;
+    }
   }
+  return true;
 }
 export const levels = ["debug", "info", "warn", "error"];
 export const statuses: Record<string, string> = {

@@ -129,7 +129,6 @@ h3,
 .days,
 .interval,
 .filters,
-.task,
 .toast {
   display: flex;
   align-items: center;
@@ -548,7 +547,6 @@ th {
 .error {
   color: #c4363a;
 }
-.task,
 .warning {
   border-radius: 11px;
   padding: 14px 18px;
@@ -560,8 +558,14 @@ th {
   background: #fff6e6;
   color: #93520a;
 }
-.task {
-  margin-bottom: 20px;
+button.task-link {
+  color: var(--teal);
+  padding: 0;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.summary > div:last-child {
+  min-height: 74px;
 }
 .toast {
   position: fixed;
@@ -671,7 +675,7 @@ th {
     overflow: hidden;
   }
   .workspace {
-    padding: 20px 12px 54px;
+    padding: 20px 12px 86px;
   }
   h1 {
     font-size: 22px;

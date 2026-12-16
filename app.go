@@ -26,7 +26,7 @@ type App struct {
 	running, stopping, checking  bool
 	cancel                       context.CancelFunc
 	pending                      *Trigger
-	current                      Progress
+	current, last                Progress
 	activeID                     string
 	next                         map[string]time.Time
 	restart                      chan bool
@@ -218,6 +218,7 @@ func (a *App) accept(t Trigger) bool {
 	a.checking = t.Action == "ip_check"
 	a.cancel = cancel
 	a.activeID = randomID()
+	a.last = Progress{}
 	a.current = Progress{Phase: "准备优选"}
 	if a.checking {
 		a.current.Phase = "查询解析"
@@ -269,6 +270,11 @@ func (a *App) execute(ctx context.Context, t Trigger, id string) {
 	a.cancel()
 	a.running = false
 	a.activeID = ""
+	a.last = a.current
+	a.last.clearSample()
+	a.last.Outcome = r.Status
+	a.last.Phase = "任务结束"
+	a.last.Best = r.Best
 	a.current = Progress{}
 	if p := a.pending; p != nil {
 		a.pending = nil
@@ -322,7 +328,10 @@ func (a *App) pipeline(ctx context.Context, r *Run) error {
 	changed := false
 	for _, c := range cards {
 		for _, host := range c.Domains {
-			a.progress(Progress{Phase: "更新解析 " + host})
+			a.mu.Lock()
+			a.current.Phase = "更新解析 " + host
+			a.current.Best = r.Best
+			a.mu.Unlock()
 			r.Changes = append(r.Changes, Change{Domain: host, Provider: c.Provider, Line: c.Line})
 			ch := &r.Changes[len(r.Changes)-1]
 			d, e := connect(ctx, c, host)

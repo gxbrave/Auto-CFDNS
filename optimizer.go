@@ -240,6 +240,74 @@ func parseCSV(r io.Reader, ips map[string]bool, o Options) ([]Result, error) {
 type Progress struct {
 	Phase                                       string
 	Total, Done, Timeout, Qualified, Downloaded int
+	Attempt, Host, Best, Outcome                string
+	Target, Passed                              int
+	Minimum                                     float64
+	Current, Leader                             Result
+	Samples                                     []float64
+	// Append only. Published snapshots share immutable prefixes. Never stream
+	// the entire result list on every heartbeat.
+	Rows []Result `json:"-"`
+}
+
+func (p *Progress) clearSample() {
+	p.Current = Result{}
+	p.Samples = nil
+}
+
+func (p *Progress) readEvent(line string, ips map[string]bool) bool {
+	switch {
+	case strings.HasPrefix(line, "ACF_PROGRESS "):
+		fmt.Sscanf(line, "ACF_PROGRESS %d %d", &p.Done, &p.Timeout)
+	case strings.HasPrefix(line, "ACF_DOWNLOAD "):
+		fmt.Sscanf(line, "ACF_DOWNLOAD %d", &p.Qualified)
+		p.Target = min(p.Target, p.Qualified)
+		p.Phase = "下载测速"
+		p.Done = p.Total
+	case strings.HasPrefix(line, "ACF_START "):
+		var v Result
+		if n, _ := fmt.Sscanf(line, "ACF_START %s %d %d %f", &v.IP, &v.Sent, &v.Received, &v.Latency); n != 4 || !ips[v.IP] || v.Sent != 4 || v.Received < 1 || v.Received > v.Sent || !validMetric(v.Latency) {
+			return false
+		}
+		v.Loss = 100 * float64(v.Sent-v.Received) / float64(v.Sent)
+		p.Current = v
+		p.Samples = nil
+	case strings.HasPrefix(line, "ACF_RATE "):
+		var rate float64
+		if n, _ := fmt.Sscanf(line, "ACF_RATE %f", &rate); n != 1 || !validMetric(rate) || p.Current.IP == "" {
+			return false
+		}
+		p.Current.Speed = rate
+		p.Samples = append(p.Samples, rate)
+		if len(p.Samples) > 40 {
+			p.Samples = p.Samples[1:]
+		}
+	case strings.HasPrefix(line, "ACF_SPEED "):
+		var index, positive int
+		var speed float64
+		n, _ := fmt.Sscanf(line, "ACF_SPEED %d %d %f", &index, &positive, &speed)
+		if n != 3 || index != p.Downloaded+1 || index > p.Qualified || !validMetric(speed) || p.Current.IP == "" {
+			return false
+		}
+		row := p.Current
+		row.Speed = speed
+		p.Rows = append(p.Rows, row)
+		p.Downloaded = index
+		if speed > 0 && speed >= p.Minimum {
+			p.Passed++
+			if speed > p.Leader.Speed {
+				p.Leader = row
+			}
+		}
+		p.clearSample()
+	default:
+		return false
+	}
+	return true
+}
+
+func validMetric(v float64) bool {
+	return v >= 0 && !math.IsNaN(v) && !math.IsInf(v, 0)
 }
 
 func runEngine(ctx context.Context, engine, dir string, o Options, s string, ips map[string]bool, progress func(Progress)) ([]Result, error) {
@@ -259,25 +327,17 @@ func runEngine(ctx context.Context, engine, dir string, o Options, s string, ips
 	if e = cmd.Start(); e != nil {
 		return nil, errors.New("CFST 无法启动，请检查安装")
 	}
-	p := Progress{Phase: "延迟检测", Total: len(ips)}
+	p := Progress{Phase: "延迟检测", Total: len(ips), Attempt: randomID(), Host: u.Host, Target: o.Count, Minimum: o.Speed}
 	progress(p)
 	validDownload := false
 	scanner := bufio.NewScanner(stdout)
 	for scanner.Scan() {
 		line := scanner.Text()
-		switch {
-		case strings.HasPrefix(line, "ACF_PROGRESS "):
-			fmt.Sscanf(line, "ACF_PROGRESS %d %d", &p.Done, &p.Timeout)
-		case strings.HasPrefix(line, "ACF_DOWNLOAD "):
-			fmt.Sscanf(line, "ACF_DOWNLOAD %d", &p.Qualified)
-			p.Phase = "下载测速"
-			p.Done = p.Total
-		case strings.HasPrefix(line, "ACF_SPEED "):
-			var positive int
-			fmt.Sscanf(line, "ACF_SPEED %d %d", &p.Downloaded, &positive)
-			validDownload = validDownload || positive == 1
-		default:
+		if !p.readEvent(line, ips) {
 			continue
+		}
+		if p.Downloaded > 0 && p.Rows[p.Downloaded-1].Speed > 0 {
+			validDownload = true
 		}
 		progress(p)
 	}

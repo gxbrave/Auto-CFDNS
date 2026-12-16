@@ -131,7 +131,7 @@ func TestEngine(t *testing.T) {
 		t.Skip("build engine to dist/cfst first")
 	}
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		for range 20 {
+		for range 72 {
 			if _, e := w.Write(make([]byte, 32768)); e != nil {
 				return
 			}
@@ -146,7 +146,17 @@ func TestEngine(t *testing.T) {
 	o.Seconds = 1
 	o.Count = 1
 	for range 2 {
-		v, e := runEngine(t.Context(), exe, dir, o, strings.Replace(s.URL, "127.0.0.1", "example.org", 1), map[string]bool{"127.0.0.1": true}, func(Progress) {})
+		var last Progress
+		var sampled bool
+		v, e := runEngine(t.Context(), exe, dir, o, strings.Replace(s.URL, "127.0.0.1", "example.org", 1), map[string]bool{"127.0.0.1": true}, func(p Progress) {
+			last = p
+			if p.Current.IP == "127.0.0.1" && p.Current.Speed > 0 && len(p.Samples) > 0 {
+				sampled = true
+			}
+		})
+		if !sampled || last.Downloaded != 1 || last.Passed != 1 || last.Current.IP != "" || len(v) != 1 || last.Rows[0].Speed != v[0].Speed || last.Leader.IP != v[0].IP {
+			t.Fatalf("live measurements did not match CSV: %+v, %v", last, e)
+		}
 		if e != nil || len(v) != 1 || v[0].Speed <= 0 {
 			t.Fatal(e, v)
 		}
@@ -256,4 +266,58 @@ func TestRetention(t *testing.T) {
 	if _, e := os.Stat(path); !os.IsNotExist(e) {
 		t.Fatal("expired logs")
 	}
+}
+
+func TestLiveDownloads(t *testing.T) {
+	a := testApp(t)
+	p := Progress{Attempt: "test", Qualified: 30, Minimum: 2}
+	for i := 1; i <= 30; i++ {
+		ip := fmt.Sprintf("192.0.2.%d", i)
+		ips := map[string]bool{ip: true}
+		if !p.readEvent("ACF_START "+ip+" 4 3 20", ips) || p.Current.Loss != 25 || len(p.Samples) != 0 {
+			t.Fatal(p)
+		}
+		for j := range 44 {
+			p.readEvent(fmt.Sprintf("ACF_RATE %d", j), ips)
+		}
+		if len(p.Samples) != 40 || p.Current.Speed != 43 || p.readEvent("ACF_RATE NaN", ips) {
+			t.Fatal(p)
+		}
+		if !p.readEvent(fmt.Sprintf("ACF_SPEED %d 1 %d", i, i-1), ips) {
+			t.Fatal(p)
+		}
+	}
+	if p.Passed != 28 || p.Leader.Speed != 29 || p.Downloaded != 30 {
+		t.Fatal(p)
+	}
+	a.activeID = "live"
+	a.progress(p)
+	if b, err := json.Marshal(a.status()); err != nil || strings.Contains(string(b), "192.0.2.11") {
+		t.Fatal("list leaked into status", err)
+	}
+	get := func(query string, code int) []Result {
+		w := httptest.NewRecorder()
+		a.downloads(w, httptest.NewRequest("GET", "/api/tasks/downloads?"+query, nil))
+		if w.Code != code {
+			t.Fatal(w.Code)
+		}
+		var data struct{ Rows []Result }
+		if err := json.Unmarshal(w.Body.Bytes(), &data); err != nil {
+			t.Fatal(err)
+		}
+		return data.Rows
+	}
+	if rows := get("attempt=test&end=30", 200); len(rows) != 25 || rows[0].Speed != 29 || rows[24].Speed != 5 {
+		t.Fatal(rows)
+	}
+	get("attempt=test&end=-1", 400)
+	get("attempt=test&end=31", 400)
+	a.activeID = ""
+	a.last = p
+	if rows := get("attempt=test&end=5", 200); len(rows) != 5 || rows[4].Speed != 0 {
+		t.Fatal(rows)
+	}
+	a.activeID = "new"
+	a.progress(Progress{Attempt: "fallback"})
+	get("attempt=test&end=1", 409)
 }

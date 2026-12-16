@@ -6,8 +6,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"sort"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/XIU2/CloudflareSpeedTest/utils"
@@ -73,14 +75,18 @@ func TestDownloadSpeed(ipSet utils.PingDelaySet) (speedSet utils.DownloadSpeedSe
 		bar_b += " "
 	}
 	bar := utils.NewBar(TestCount, bar_b, "")
+	live := os.Getenv("ACF_LATENCY") != ""
 	for i := 0; i < testNum; i++ {
+		if live {
+			fmt.Println("ACF_START", ipSet[i].IP, ipSet[i].Sended, ipSet[i].Received, ipSet[i].Delay.Seconds()*1000)
+		}
 		speed, colo := downloadHandler(ipSet[i].IP)
 		ipSet[i].DownloadSpeed = speed
 		positive := 0
 		if speed > 0 {
 			positive = 1
 		}
-		fmt.Println("ACF_SPEED", i+1, positive)
+		fmt.Println("ACF_SPEED", i+1, positive, speed/1024/1024)
 		if ipSet[i].Colo == "" { // 只有当 Colo 是空的时候，才写入，否则代表之前是 httping 测速并获取过了
 			ipSet[i].Colo = colo
 		}
@@ -140,8 +146,36 @@ func printDownloadDebugInfo(ip *net.IPAddr, err error, statusCode int, url, last
 	}
 }
 
+// Sample independently of the scoring loop so stalled reads also report zero.
+// Stop and join before emitting the final score or starting the next IP.
+func sampleRate(bytes *int64, stop <-chan struct{}, done chan<- struct{}) {
+	defer close(done)
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
+	last := time.Now()
+	var previous int64
+	for {
+		select {
+		case <-stop:
+			return
+		case <-ticker.C:
+			now := time.Now()
+			total := atomic.LoadInt64(bytes)
+			fmt.Println("ACF_RATE", float64(total-previous)/now.Sub(last).Seconds()/1024/1024)
+			previous, last = total, now
+		}
+	}
+}
+
 // return download Speed
 func downloadHandler(ip *net.IPAddr) (float64, string) {
+	var bytes int64
+	live := os.Getenv("ACF_LATENCY") != ""
+	if live {
+		stop, done := make(chan struct{}), make(chan struct{})
+		go sampleRate(&bytes, stop, done)
+		defer func() { close(stop); <-done }()
+	}
 	var lastRedirectURL string // 用于记录最后一次重定向目标，以便在访问错误时输出
 	client := &http.Client{
 		Transport: &http.Transport{DialContext: getDialContext(ip)},
@@ -219,6 +253,9 @@ func downloadHandler(ip *net.IPAddr) (float64, string) {
 			break
 		}
 		bufferRead, err := response.Body.Read(buffer)
+		if live && bufferRead > 0 {
+			atomic.AddInt64(&bytes, int64(bufferRead))
+		}
 		if err != nil {
 			if err != io.EOF { // 如果文件下载过程中遇到报错（如 Timeout），且并不是因为文件下载完了，则退出循环（终止测速）
 				break
