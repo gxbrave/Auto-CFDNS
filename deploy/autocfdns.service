@@ -1,0 +1,23 @@
+[Unit]
+Description=Auto-CFDNS
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=autocfdns
+Group=autocfdns
+StateDirectory=autocfdns
+StateDirectoryMode=0700
+ExecStart=/opt/autocfdns/autocfdns -data /var/lib/autocfdns
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=7250
+UMask=0077
+CapabilityBoundingSet=
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

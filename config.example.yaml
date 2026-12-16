@@ -1,0 +1,67 @@
+# 首次配置请替换或移除示例域名和凭据，所有触发器默认关闭。
+version: 1
+server:
+  # 设为 false 可只读配置文件运行
+  web_enabled: true
+  listen: "127.0.0.1:8080"
+  timezone: Asia/Singapore
+auth:
+  cookie_ttl: 168h
+  allowed_ips: []
+  trusted_proxies: []
+triggers:
+  - id: weekly-1
+    enabled: false
+    type: weekly
+    time: "03:00:00"
+    weekdays: [1, 2, 3, 4, 5, 6, 7]
+    action: ip_check
+  - id: interval-1
+    enabled: false
+    type: interval
+    interval: 6h
+    weekdays: [1, 2, 3, 4, 5]
+    action: optimize
+optimization:
+  endpoints:
+    - id: url-1
+      kind: builtin
+      value: "https://download.blender.org/demo/movies/ToS/tears_of_steel_720p.mov"
+    - id: url-2
+      kind: builtin
+      value: "https://cdn.cloudflare.steamstatic.com/steam/apps/256843155/movie_max.mp4"
+    - id: url-3
+      kind: builtin
+      value: "https://download.parallels.com/desktop/v17/17.1.1-51537/ParallelsDesktop-17.1.1-51537.dmg"
+    - id: url-4
+      kind: builtin
+      value: "https://cloudflare.cdn.openbsd.org/pub/OpenBSD/7.3/alpha/install73.iso"
+  download_count: 10
+  min_average_latency_ms: 0
+  max_average_latency_ms: 9999
+  trigger_latency_threshold_ms: 200
+  min_download_speed_mb_per_sec: 0
+  download_time_seconds: 10
+  # 百分数，20 表示 20%
+  max_loss_percent: 100
+  custom_ip_ranges: []
+dns:
+  # 每个域名同线路仅保留一条最佳 A 记录，Cloudflare 强制关闭代理。
+  records:
+    - id: cf-1
+      provider: cloudflare
+      api_token: "REPLACE_CF_TOKEN"
+      ttl: auto
+      domains: [example.com, www.example.com]
+    - id: ali-1
+      provider: aliyun
+      access_key_id: "REPLACE_ACCESS_KEY_ID"
+      access_key_secret: "REPLACE_ACCESS_KEY_SECRET"
+      ttl: auto
+      line: default
+      domains: [api.example.net]
+logging:
+  level: info
+retention:
+  logs_days: 30
+  history_days: 90

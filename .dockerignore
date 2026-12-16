@@ -1,0 +1,7 @@
+*
+!dist
+dist/*
+!dist/ca-certificates.crt
+!dist/data
+!dist/amd64
+!dist/arm64

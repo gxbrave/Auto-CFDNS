@@ -1,0 +1,96 @@
+import { ref } from "vue";
+export const toast = ref("");
+let timer = 0;
+export function notify(message: string) {
+  toast.value = message;
+  clearTimeout(timer);
+  timer = window.setTimeout(() => (toast.value = ""), 3200);
+}
+export async function api(path: string, data?: unknown, rev?: string) {
+  const r = await fetch("/api/" + path, {
+    method: rev ? "PUT" : data === undefined ? "GET" : "POST",
+    headers: {
+      "X-Auto-CFDNS": "1",
+      "Content-Type": "application/json",
+      ...(rev ? { "If-Match": rev } : {}),
+    },
+    body: data === undefined ? undefined : JSON.stringify(data),
+  });
+  const body = await r.json();
+  if (!r.ok) {
+    if (r.status === 401 && !path.startsWith("auth/")) location.reload();
+    throw Error(body.error || "请求失败");
+  }
+  return body;
+}
+export function lines(s: string) {
+  return s
+    .split(/\r?\n/)
+    .map((v) => v.trim())
+    .filter(Boolean);
+}
+export function uid() {
+  return Array.from(crypto.getRandomValues(new Uint32Array(3)), (v) =>
+    v.toString(36),
+  ).join("");
+}
+export function time(value: string | number, zone: string) {
+  if (!value || String(value).startsWith("0001")) return "暂无";
+  return new Date(value).toLocaleString("zh-CN", {
+    timeZone: zone,
+    hour12: false,
+  });
+}
+export async function copy(text: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+    notify("已复制 " + text);
+  } catch {
+    const el = document.createElement("textarea");
+    el.value = text;
+    document.body.append(el);
+    el.select();
+    const done = document.execCommand("copy");
+    el.remove();
+    if (done) notify("已复制 " + text);
+    else prompt("复制 IP", text);
+  }
+}
+export const levels = ["debug", "info", "warn", "error"];
+export const statuses: Record<string, string> = {
+  running: "运行中",
+  success: "成功",
+  failed: "失败",
+  partial: "部分成功",
+  canceled: "已取消",
+  interrupted: "中断",
+};
+export const params = [
+  ["download_count", "下载测速数量", "个"],
+  ["download_time_seconds", "单 IP 下载时间", "秒"],
+  ["min_download_speed_mb_per_sec", "下载速度下限", "MB/s"],
+  ["min_average_latency_ms", "平均延迟下限", "ms"],
+  ["max_average_latency_ms", "平均延迟上限", "ms"],
+  ["trigger_latency_threshold_ms", "触发优选延迟阈值", "ms"],
+  ["max_loss_percent", "丢包率上限", "%"],
+];
+export function intervalSeconds(s: string) {
+  let seconds = 0;
+  for (const m of s.matchAll(/(\d+(?:\.\d+)?)(h|m|s)/g)) {
+    seconds += Number(m[1]) * (m[2] === "h" ? 3600 : m[2] === "m" ? 60 : 1);
+  }
+  return seconds;
+}
+export function intervalParts(s: string) {
+  const seconds = intervalSeconds(s);
+  return [
+    Math.floor(seconds / 3600),
+    Math.floor((seconds % 3600) / 60),
+    seconds % 60,
+  ];
+}
+export function changeInterval(t: any, i: number, v: string) {
+  const p = intervalParts(t.interval);
+  p[i] = Number(v);
+  t.interval = p[0] + "h" + p[1] + "m" + p[2] + "s";
+}
