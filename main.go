@@ -35,6 +35,9 @@ func dataError(err error) error {
 
 func main() {
 	syscall.Umask(0077)
+	if os.Getenv("ACF_CONTAINER") == "1" {
+		must(dataError(startContainer()))
+	}
 	dir := flag.String("data", "data", "数据目录")
 	token := flag.Bool("setup-token", false, "读取首次初始化码")
 	check := flag.Bool("check", false, "校验配置后退出")

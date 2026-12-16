@@ -21,7 +21,7 @@ bash deploy/check-mount.sh
 docker compose up -d --pull never
 trap 'docker compose logs; docker compose down -v' EXIT
 curl -fsS --retry 10 --retry-delay 1 --retry-all-errors --max-time 4 http://127.0.0.1:8080/healthz
-docker compose cp autocfdns:/data/setup-token "$RUNNER_TEMP/token"
+docker compose exec -T autocfdns /opt/autocfdns/autocfdns -data /data -setup-token > "$RUNNER_TEMP/token"
 python3 - <<'PY'
 import json, urllib.request as u, os, http.cookiejar, secrets
 op=u.build_opener(u.HTTPCookieProcessor(http.cookiejar.CookieJar()))
@@ -30,7 +30,8 @@ payload=dict(user="admin",password=secrets.token_hex(16),token=token)
 op.open(u.Request('http://localhost:8080/api/auth/setup',json.dumps(payload).encode(),{'X-Auto-CFDNS':'1'}))
 assert json.load(op.open('http://localhost:8080/api/status'))['ping']
 PY
-docker compose up -d --force-recreate --pull never
+docker compose down
+docker compose up -d --pull never
 curl -fsS --retry 10 --retry-delay 1 --retry-all-errors --max-time 4 http://127.0.0.1:8080/api/auth/status | grep '"setup":false'
 docker compose restart
 curl -fsS --retry 10 --retry-delay 1 --retry-all-errors --max-time 4 http://127.0.0.1:8080/api/auth/status | grep '"setup":false'

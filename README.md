@@ -4,7 +4,7 @@
 
 ## Docker Compose
 
-保存为 `compose.yaml`，执行 `docker compose up -d`。
+在群晖 Container Manager 中新建项目，选择专用项目文件夹，粘贴下面的 [Compose 配置](compose.yaml) 并启动。命令行部署时，将配置保存为 `compose.yaml`，执行 `docker compose up -d`。首次部署可让 Docker 自动创建 `data` 子目录，无需手动授权。
 
 ```yaml
 services:
@@ -12,52 +12,17 @@ services:
     image: ghcr.io/gxbrave/auto-cfdns:latest
     container_name: auto-cfdns
     restart: always
-    ports: ["127.0.0.1:8080:8080"]
+    ports: ["8080:8080"]
+    volumes: ["./data:/data"]
 ```
 
-访问 [管理台](http://127.0.0.1:8080)。首次在 Docker 主机上用下列命令读取一次性初始化码，在网页创建管理员账户和密码。首次设置前重启会刷新初始化码。
+打开 `http://群晖IP:8080` 或 [本机管理台](http://127.0.0.1:8080)。在 File Station 的项目目录下，用有读取权限的账户打开 `data/setup-token`，将初始化码填入网页并创建管理员。也可从 Docker 主机读取初始化码。
 
 ```sh
 docker exec auto-cfdns /opt/autocfdns/autocfdns -data /data -setup-token
 ```
 
-镜像全程以普通用户 `10001:10001` 运行，使用 Docker 默认网络。在支持无特权 ICMP 的 Docker 环境中无需额外授权即可 Ping。默认配置由镜像声明 `/data` 匿名卷。重启和原地升级会保留它。**执行 `docker compose down` 后再启动不会自动关联旧匿名卷。** 长期部署建议在首次启动前按下节挂载宿主机目录。已有匿名卷时请先停服并备份数据，避免新挂载遮住原有配置。
-
-### 挂载宿主机目录
-
-在上面的 `autocfdns` 服务下增加一行 `volumes: ["./data:/data"]`，与 `ports` 同级。以下命令适用于常规 Linux Docker。请在 Compose 文件所在目录运行，并将 `./data` 换成实际挂载路径。
-
-**首次启动或 Docker 已自动创建空目录时**，先准备应用专用目录。即使目录已存在，`install -d` 也会设置目录本身的归属和权限，保留目录中的文件。
-
-```sh
-sudo install -d -m 700 -o 10001 -g 10001 ./data
-docker compose up -d
-docker compose logs --tail=10 autocfdns
-```
-
-**出现 `open /data/.lock: permission denied` 时**，服务在启动阶段无法创建或打开进程锁。宿主机目录挂载到 `/data` 后会覆盖镜像中原有的目录权限。先确认挂载源和写权限，再检查现有文件。
-
-```sh
-docker inspect auto-cfdns --format '{{range .Mounts}}{{println .Source "->" .Destination "rw=" .RW}}{{end}}'
-sudo ls -lan ./data
-```
-
-- 如果目录为空且属于 `0:0`，执行上面的首次启动命令。若容器正反复重启，先执行 `docker compose stop autocfdns`。
-- 如果已有数据，先停服并备份。确认目录专用于 Auto-CFDNS 后，执行 `sudo chown -Rh 10001:10001 ./data` 和 `sudo chmod 700 ./data`，再执行 `docker compose up -d`。不要删除 `.lock` 或把含密钥的目录设为全员可写。
-- 如果 `rw=false`，请取消该数据目录的只读挂载。使用 rootless Docker 或用户命名空间映射时，请按实际映射后的宿主机 UID/GID 设置归属。启用 SELinux 的主机还需检查目录安全标签。
-
-### 群晖 DSM / Container Manager
-
-打开容器的存储空间设置，确认映射到 `/data` 的文件夹允许读写。使用相对路径时，先用上面的 `docker inspect` 命令核对实际路径。以下示例假设首次部署，专用空目录为 `/volume1/docker/auto-cfdns/data`。
-
-在 Container Manager 停止项目，通过 SSH 登录 DSM，在宿主机上执行以下命令，再启动项目。
-
-```sh
-DATA=/volume1/docker/auto-cfdns/data
-sudo mkdir -p "$DATA" && sudo chown 10001:10001 "$DATA" && sudo chmod 700 "$DATA"
-```
-
-这里的 `sudo` 仅用于准备宿主机目录，容器继续使用默认用户。**仅调整专用数据子目录，不要更改整个共享文件夹。** 如果仍然报错，请检查 File Station 中该文件夹的「属性 → 权限」和继承的拒绝规则。若使用 DSM 专用普通账户管理 ACL，可通过 `id 用户名` 确认其数字 UID、GID，给该账户授予专用文件夹的读写权限，并在 Compose 服务中指定匹配的 `user: "UID:GID"`。更换身份前需核对已有文件的所有权。
+创建管理员后会删除初始化码。创建前若重启，请重新读取。**此示例在宿主机所有网络接口发布 8080 端口，请限制在可信内网使用。** 只需本机访问时可改为 `ports: ["127.0.0.1:8080:8080"]`。
 
 ## Linux 一键安装
 
@@ -69,7 +34,21 @@ curl -fsSL https://github.com/gxbrave/Auto-CFDNS/releases/latest/download/instal
 
 安装脚本识别架构，校验发行包，注册并启动 `autocfdns.service`。首次打开 [管理台](http://127.0.0.1:8080) 创建管理员账户。可在 [Releases](https://github.com/gxbrave/Auto-CFDNS/releases) 下载对应架构的压缩包及校验清单。
 
-两种方式均默认仅开放于宿主机回环地址。远程访问可在本机运行 `ssh -N -L 18080:127.0.0.1:8080 user@server`，打开 http://127.0.0.1:18080 。若使用 HTTPS 反向代理，请保留原始 Host、关闭 SSE 缓冲、覆盖客户端传入的转发头，在系统设置里仅信任实际代理 IP。不要把未初始化的管理台公开发布。
+原生安装默认只监听本机回环地址。远程访问可在本机运行 `ssh -N -L 18080:127.0.0.1:8080 user@server`，打开 http://127.0.0.1:18080 。若使用 HTTPS 反向代理，请保留原始 Host、关闭 SSE 缓冲、覆盖客户端传入的转发头，在系统设置里仅信任实际代理 IP。不要把未初始化的管理台公开发布。
+
+## 挂载宿主机目录
+
+Compose 将项目下的 `./data` 映射到容器的 `/data`。在群晖 File Station 中可以看到 `data/config.yaml`、`data/autocfdns.db` 和 `data/logs/`。重建项目时保留原目录和映射，账户、配置、历史和日志就会保留。配置含 API 密钥，文件默认仅允许所有者读写，实际访问还受 DSM 权限限制。
+
+从 v0.1.3 开始，容器启动时短暂使用 root 检查挂载目录。只有目录为空时才会调整目录本身的归属和所有者权限。随后清除附加组，切换到 `10001:10001`，再加载配置、打开数据库和启动服务。已有内容的目录不会自动改归属。无需特权模式、额外能力或修改宿主机内核参数。支持无特权 ICMP 的 Docker 环境可直接使用 Ping。
+
+**旧版出现 `open /data/.lock: permission denied` 时**，若已挂载专用空目录，在 Container Manager 拉取新镜像并重建容器，或执行 `docker compose pull && docker compose up -d`。仅重启旧容器不会更新镜像。旧版使用匿名卷且有数据时，先停服、备份并迁移数据，再更换映射。
+
+如果升级后仍报错，请核对以下几项。
+
+- 在 Container Manager 确认 `/data` 映射到正确的专用子目录且允许读写。File Station 的「属性 → 权限」中检查继承的拒绝规则。不要更改整个共享文件夹的权限。
+- 隐藏文件、`@eaDir` 或已有的 `.lock` 都会使目录被视为非空。首次部署可换一个全新的专用目录。已有数据时先停服备份，检查目录和应用文件是否允许 `10001:10001` 读写，不要删除锁文件或将权限设为 777。
+- 若显式指定非 root 的 `user`，容器会直接使用该身份，跳过自动初始化。使用用户命名空间映射时请核对宿主机上的实际 UID 和 GID。
 
 ## 首次优选
 
@@ -103,7 +82,7 @@ curl -fsSL https://github.com/gxbrave/Auto-CFDNS/releases/latest/download/instal
 
 | 操作 | Docker Compose | 原生 Linux |
 | --- | --- | --- |
-| 升级 | `docker compose pull && docker compose up -d`，保留现有容器和卷直至升级 | 重新执行一键安装命令，自动备份数据，保留上一版二进制 |
+| 升级 | `docker compose pull && docker compose up -d`，保持原数据目录映射 | 重新执行一键安装命令，自动备份数据，保留上一版二进制 |
 | 备份 | 在无运行任务时停止容器，执行 `docker cp auto-cfdns:/data ./acf-backup`，再启动 | 停服务后以服务用户运行下方备份命令 |
 | 回退 | 使用原版本号替换 latest 并恢复匹配的数据备份 | 停机后恢复 `/opt/autocfdns` 下两份 .prev 文件及匹配备份，再启动 |
 | 卸载 | 先备份，再执行 `docker compose down` | 执行 `sudo systemctl disable --now autocfdns`，移除服务单元和程序目录，保留数据目录 |
