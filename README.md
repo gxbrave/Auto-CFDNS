@@ -95,11 +95,11 @@ Compose 将项目下的 `./data` 映射到容器的 `/data`。在群晖 File Sta
 | Cloudflare | API Token | 目标区域的 Zone Read 和 DNS Edit | auto 对应 1，通常可指定 60 到 86400 秒 |
 | 阿里云 | RAM AccessKey ID 和 Secret | 查询托管域、查询子域解析、添加、更新、启用和删除指定记录 | auto 对应 600 秒，手动值取决于套餐 |
 
-阿里云卡片的「解析线路」可直接选择以下七项，默认选中「默认」。YAML 的 `line` 字段使用[阿里云官方线路代码](https://help.aliyun.com/zh/dns/pubz-resolve-line-enumeration/)。已有其他线路代码时，下拉框会保留并显示该值。
+阿里云卡片的「解析线路」可直接选择以下八项，默认选中「默认」。YAML 的 `line` 字段使用[阿里云官方线路代码](https://help.aliyun.com/zh/dns/pubz-resolve-line-enumeration/)。已有其他线路代码时，下拉框会保留并显示该值。
 
-| 解析线路 | 默认 | 中国移动 | 中国联通 | 中国电信 | 中国教育网 | 中国广电网 | 中国鹏博士 |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `line` | `default` | `mobile` | `unicom` | `telecom` | `edu` | `btvn` | `drpeng` |
+| 解析线路 | 默认 | 中国移动 | 中国联通 | 中国电信 | 中国教育网 | 中国广电网 | 中国鹏博士 | 境外 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `line` | `default` | `mobile` | `unicom` | `telecom` | `edu` | `btvn` | `drpeng` | `oversea` |
 
 Cloudflare 同名已代理 AAAA 或 CNAME 冲突时会报错，不修改这些记录。API 凭据保存在权限为 0600 的本地配置中，网页读取时不返回原值。请保护备份并按域名限制密钥授权。
 

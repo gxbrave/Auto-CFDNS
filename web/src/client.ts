@@ -85,6 +85,7 @@ export const aliyunLines = new Map([
   ["edu", "中国教育网"],
   ["btvn", "中国广电网"],
   ["drpeng", "中国鹏博士"],
+  ["oversea", "境外"],
 ]);
 
 export const levels = ["debug", "info", "warn", "error"];

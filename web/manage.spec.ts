@@ -201,6 +201,7 @@ test("初始化、六个页面、自动保存、重启和改密", async ({ page,
       ["中国教育网", "edu"],
       ["中国广电网", "btvn"],
       ["中国鹏博士", "drpeng"],
+      ["境外", "oversea"],
     ]);
     await line.selectOption({ label: "中国广电网" });
     await page.getByLabel("AccessKey ID").fill(randomBytes(12).toString("hex"));
@@ -215,20 +216,26 @@ test("初始化、六个页面、自动保存、重启和改密", async ({ page,
     await page.reload();
     await nav("解析设置");
     await expect(line).toHaveValue("btvn");
+    await line.selectOption({ label: "境外" });
+    await expect(state).toHaveText("已保存，待重启");
+    expect(fs.readFileSync(configFile, "utf8")).toContain("line: oversea");
+    await page.reload();
+    await nav("解析设置");
+    await expect(line.locator("option:checked")).toHaveText("境外");
     fs.writeFileSync(
       configFile,
       fs
         .readFileSync(configFile, "utf8")
-        .replace("line: btvn", "line: oversea"),
+        .replace("line: oversea", "line: cstnet"),
     );
     await page.reload();
     await nav("解析设置");
-    await expect(line).toHaveValue("oversea");
-    await expect(line.locator("option:checked")).toContainText("oversea");
+    await expect(line).toHaveValue("cstnet");
+    await expect(line.locator("option:checked")).toContainText("cstnet");
     await ttl.last().fill("900");
     await ttl.last().blur();
     await expect(state).toHaveText("已保存，待重启");
-    expect(fs.readFileSync(configFile, "utf8")).toContain("line: oversea");
+    expect(fs.readFileSync(configFile, "utf8")).toContain("line: cstnet");
     await line.selectOption({ label: "中国鹏博士" });
     await expect(state).toHaveText("已保存，待重启");
     expect(fs.readFileSync(configFile, "utf8")).toContain("line: drpeng");

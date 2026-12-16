@@ -129,7 +129,7 @@ Web 六个选项卡 ── HTTP API / SSE ── 配置管理 ── config.yaml
 | 服务商 | 凭据及权限 | TTL 与线路 | 强制行为 |
 | --- | --- | --- | --- |
 | Cloudflare | 限定目标区域的 API Token，区域读取和 DNS 读取、编辑权限 | 自动传 1，手动按秒校验。无线路选择 | 新增和更新始终发送 `proxied=false`。不提供代理开关，配置传入开启代理时拒绝 |
-| 阿里云 | 限定域名权限的 RAM AccessKey ID 和 Secret，允许查询、添加、更新与删除记录 | 线路下拉框提供默认、中国移动、中国联通、中国电信、中国教育网、中国广电网、中国鹏博士，配置保存官方线路代码。自动采用 API 默认 600 秒，手动按套餐限制校验 | 以区域、RR、类型 A、线路精确匹配，按 RecordId 更新或删除 |
+| 阿里云 | 限定域名权限的 RAM AccessKey ID 和 Secret，允许查询、添加、更新与删除记录 | 线路下拉框提供默认、中国移动、中国联通、中国电信、中国教育网、中国广电网、中国鹏博士、境外，配置保存官方线路代码。自动采用 API 默认 600 秒，手动按套餐限制校验 | 以区域、RR、类型 A、线路精确匹配，按 RecordId 更新或删除 |
 
 参考 [Cloudflare DNS API](https://developers.cloudflare.com/api/resources/dns/subresources/records/)、阿里云 [AddDomainRecord](https://help.aliyun.com/zh/dns/api-alidns-2015-01-09-adddomainrecord) 与 [UpdateDomainRecord](https://help.aliyun.com/zh/dns/api-alidns-2015-01-09-updatedomainrecord)。阿里云“自动”是本项目对服务商默认值的映射。
 
