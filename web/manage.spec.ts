@@ -1,6 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import { createServer, type Socket } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
@@ -10,13 +11,34 @@ test("初始化、六个页面、自动保存、重启和改密", async ({ page,
   const data = fs.mkdtempSync(path.join(os.tmpdir(), "autocfdns-e2e-"));
   const addr = "127.0.0.1:17826";
   const url = "http://" + addr;
+  // Hold the provider lookup locally until the service cancels it.
+  const sockets = new Set<Socket>();
+  const proxy = createServer((socket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+    socket.on("error", () => socket.destroy());
+    socket.resume();
+  });
+  await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+  const address = proxy.address();
+  if (!address || typeof address === "string") throw Error("no proxy address");
   const child = spawn("../dist/autocfdns", ["-data", data], {
-    env: { ...process.env, ACF_INITIAL_LISTEN: addr },
+    env: {
+      ...process.env,
+      ACF_INITIAL_LISTEN: addr,
+      HTTPS_PROXY: "http://127.0.0.1:" + address.port,
+      NO_PROXY: "",
+      no_proxy: "",
+    },
     stdio: "inherit",
   });
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
-  page.on("dialog", (d) => d.accept());
+  let message = "";
+  page.on("dialog", (d) => {
+    message = d.message();
+    return d.accept();
+  });
   try {
     await expect
       .poll(async () => {
@@ -178,8 +200,26 @@ test("初始化、六个页面、自动保存、重启和改密", async ({ page,
     await retention.press("Enter");
     await expect(state).toHaveText("已保存，待重启");
     expect(await fieldY()).toBe(mobileY);
+    await nav("触发设置");
+    const boot = (await (await page.request.get(url + "/api/status")).json())
+      .boot;
+    await page.getByRole("button", { name: "IP 检测", exact: true }).click();
+    await expect.poll(() => sockets.size).toBe(1);
+    await page.getByText("重启服务").click();
+    await expect.poll(() => message).toContain("立即重启");
+    await expect(state).toHaveText("配置已生效", { timeout: 6000 });
+    expect(sockets.size).toBe(0);
+    const after = await (await page.request.get(url + "/api/status")).json();
+    expect(after.boot).not.toBe(boot);
+    expect(after.id).toBe("");
+    const runs = await (
+      await page.request.get(url + "/api/history/runs")
+    ).json();
+    expect(runs[0].status).toBe("interrupted");
     expect(errors).toEqual([]);
   } finally {
+    proxy.close();
+    for (const socket of sockets) socket.destroy();
     await page.close();
     child.kill("SIGTERM");
     if (child.exitCode === null && child.signalCode === null)

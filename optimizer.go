@@ -378,6 +378,9 @@ func (a *App) optimize(ctx context.Context, r *Run) error {
 	for _, endpoint := range o.Endpoints {
 		s := endpoint.URL
 		ms, err := tcping(ctx, s)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err != nil {
 			a.log("warn", r.ID, "跳过不可达的测速地址")
 			continue

@@ -287,9 +287,8 @@ async function restart() {
   if (!(await requireSaved())) return;
   if (
     !confirm(
-      "确定重启服务并应用当前配置？" +
-        (lockout.value ? "新白名单可能禁止当前 IP 访问。" : "") +
-        (status.value.id ? "将等待当前任务结束。" : ""),
+      "确定立即重启并应用当前配置？所有运行中的任务都会中断，已发出的 DNS 更新可能仍会生效。" +
+        (lockout.value ? "新白名单可能禁止当前 IP 访问。" : ""),
     )
   )
     return;
@@ -306,7 +305,7 @@ async function restart() {
         }
       } catch {}
     }
-    notify("等待服务启动，请检查任务状态和监听地址");
+    notify("尚未重新连接，请检查服务状态和监听地址");
   } catch (e: any) {
     notify(e.message);
   } finally {
@@ -492,7 +491,7 @@ async function inspect(id: string) {
           </Transition>
           <button class="primary" @click="restart" :disabled="restarting">
             <RotateCw :class="{ spin: restarting }" />{{
-              restarting ? "等待重启" : "重启服务"
+              restarting ? "正在重启" : "重启服务"
             }}
           </button>
           <button

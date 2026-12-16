@@ -247,7 +247,13 @@ func (a *App) execute(ctx context.Context, t Trigger, id string) {
 	}
 	a.mu.Lock()
 	a.checking = false
-	if a.pending != nil {
+	if a.stopping && ctx.Err() == context.Canceled && a.pending == nil {
+		r.Status = "interrupted"
+		r.Message = "手动重启服务，任务已中断"
+		if len(r.Changes) > 0 {
+			r.Message += "。部分解析可能已生效，请核对各域名"
+		}
+	} else if a.pending != nil {
 		r.Status = "canceled"
 		r.Message = "直接优选已接管"
 	} else if e != nil {
@@ -263,7 +269,7 @@ func (a *App) execute(ctx context.Context, t Trigger, id string) {
 	level := "info"
 	if r.Status == "failed" {
 		level = "error"
-	} else if r.Status == "partial" {
+	} else if r.Status == "partial" || r.Status == "interrupted" {
 		level = "warn"
 	}
 	a.log(level, id, "任务结束 "+r.Status+" "+r.Message)
@@ -283,6 +289,9 @@ func (a *App) execute(ctx context.Context, t Trigger, id string) {
 	a.mu.Unlock()
 }
 func (a *App) pipeline(ctx context.Context, r *Run) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	cards := a.cfg.DNS.Cards
 	if len(cards) == 0 {
 		return errors.New("尚未配置解析域名")
@@ -329,6 +338,10 @@ func (a *App) pipeline(ctx context.Context, r *Run) error {
 	for _, c := range cards {
 		for _, host := range c.Domains {
 			a.mu.Lock()
+			if ctx.Err() != nil {
+				a.mu.Unlock()
+				return ctx.Err()
+			}
 			a.current.Phase = "更新解析 " + host
 			a.current.Best = r.Best
 			a.mu.Unlock()
@@ -337,6 +350,10 @@ func (a *App) pipeline(ctx context.Context, r *Run) error {
 			d, e := connect(ctx, c, host)
 			if e == nil {
 				e = d.sync(ctx, r.Best, ch, func() error { return a.saveRun(r) })
+			}
+			if ctx.Err() != nil && e != nil {
+				ch.Error = "任务已中断，请核对解析状态"
+				return ctx.Err()
 			}
 			if e != nil {
 				ch.Error = e.Error()

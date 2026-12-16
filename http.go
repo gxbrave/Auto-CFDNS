@@ -185,6 +185,11 @@ func (a *App) routes() http.Handler {
 		defer a.mu.Unlock()
 		if !a.stopping {
 			a.stopping = true
+			// Cancel under the same lock as accept so nothing can take over.
+			a.pending = nil
+			if a.running {
+				a.cancel()
+			}
 			a.restart <- true
 		}
 		send(w, obj{"ok": true})
@@ -224,6 +229,9 @@ func (a *App) routes() http.Handler {
 		for _, c := range cfg.DNS.Cards {
 			if c.ID == data.ID {
 				for _, host := range c.Domains {
+					if r.Context().Err() != nil {
+						return
+					}
 					ch := Change{Domain: host}
 					d, e := connect(r.Context(), c, host)
 					if e == nil {

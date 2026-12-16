@@ -128,6 +128,8 @@ func main() {
 		}
 		l, e := net.Listen("tcp4", addr)
 		must(e)
+		// Stop SSE, DNS previews and endpoint probes on shutdown.
+		server.BaseContext = func(net.Listener) context.Context { return ctx }
 		server.Handler = a.routes()
 		go func() {
 			if e := server.Serve(l); e != http.ErrServerClosed {

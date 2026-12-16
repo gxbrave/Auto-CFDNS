@@ -65,6 +65,9 @@ func (d remote) request(ctx context.Context, method, path string, params url.Val
 			case <-time.After(time.Duration(attempt) * time.Second):
 			}
 		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		var req *http.Request
 		if d.Provider == "aliyun" {
 			if params == nil {
