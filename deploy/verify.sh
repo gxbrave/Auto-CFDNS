@@ -19,7 +19,7 @@ sudo find /var/lib/autocfdns/backups -name autocfdns.db | grep autocfdns.db
 docker build -t ghcr.io/gxbrave/auto-cfdns:latest .
 docker compose up -d --pull never
 trap 'docker compose logs; docker compose down -v' EXIT
-curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8080/healthz
+curl -fsS --retry 10 --retry-delay 1 --retry-all-errors --max-time 4 http://127.0.0.1:8080/healthz
 docker compose cp autocfdns:/data/setup-token "$RUNNER_TEMP/token"
 python3 - <<'PY'
 import json, urllib.request as u, os, http.cookiejar, secrets
@@ -30,5 +30,6 @@ op.open(u.Request('http://localhost:8080/api/auth/setup',json.dumps(payload).enc
 assert json.load(op.open('http://localhost:8080/api/status'))['ping']
 PY
 docker compose up -d --force-recreate --pull never
+curl -fsS --retry 10 --retry-delay 1 --retry-all-errors --max-time 4 http://127.0.0.1:8080/api/auth/status | grep '"setup":false'
 docker compose restart
-curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8080/api/auth/status | grep '"setup":false'
+curl -fsS --retry 10 --retry-delay 1 --retry-all-errors --max-time 4 http://127.0.0.1:8080/api/auth/status | grep '"setup":false'
