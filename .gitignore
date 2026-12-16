@@ -1,0 +1,14 @@
+.env*
+/config.yaml
+/data/
+/dist/
+/autocfdns
+*.db*
+*.log
+*.pem
+node_modules/
+web/dist/
+*.local
+*.key
+*.tmp
+test-results/
