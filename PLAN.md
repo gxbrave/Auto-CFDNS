@@ -1,6 +1,6 @@
 # Auto-CFDNS 实施计划
 
-本计划覆盖首版功能、数据约定、异常处理、部署和验收。当前交付为设计文档，示例中的域名、凭据与发布路径须在使用时替换。
+本计划覆盖首版功能、数据约定、异常处理、部署和验收。部署请参阅 [README](README.md)。使用示例配置时请替换域名与凭据。
 
 ## 1. 产品范围
 
@@ -284,34 +284,24 @@ SSE 推送任务阶段、进度、跳过原因、DNS 更新摘要和新日志，
 
 README 首屏提供一条命令，自动识别 x86_64/amd64、aarch64/arm64，下载匹配的发行包并校验摘要，创建无登录权限的专用用户，安装到 /opt/autocfdns，使用 /var/lib/autocfdns 保存数据，注册并启动 systemd 服务。安装需要系统管理权限，常驻服务以普通用户运行。重复安装升级时保留配置、账户和历史。无需 Docker。无 systemd 或架构不支持时明确报错。
 
-下列为面向发布的命令模板。当前仓库没有远端地址，发布时将 OWNER 替换为实际仓库所有者，并通过 CI 检查最终 README 中没有残留占位符。
-
 ```bash
-curl -fsSL https://github.com/OWNER/Auto-CFDNS/releases/latest/download/install.sh | sudo bash
+curl -fsSL https://github.com/gxbrave/Auto-CFDNS/releases/latest/download/install.sh | sudo bash
 ```
 
 ### 9.2 Docker Compose
 
-镜像清单包含 linux/amd64 和 linux/arm64。镜像内预建 /data，所有者 UID/GID 为 10001，声明非 root 用户，初次生成容器配置时监听 0.0.0.0:8080。使用具名卷继承目录权限。宿主机默认仅发布到回环接口，README 单列远程访问与反向代理说明。
+镜像支持 linux/amd64 和 linux/arm64，以 UID/GID 10001 运行。镜像声明 /data 为数据卷。默认只发布宿主机的回环端口。
 
 ```yaml
 services:
   autocfdns:
-    image: ghcr.io/owner/auto-cfdns:latest
-    restart: unless-stopped
+    image: ghcr.io/gxbrave/auto-cfdns:latest
+    container_name: auto-cfdns
+    restart: always
     ports: ["127.0.0.1:8080:8080"]
-    volumes: ["data:/data"]
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
-    sysctls:
-      net.ipv4.ping_group_range: "10001 10001"
-volumes:
-  data: {}
 ```
 
-保存为 compose.yaml 后只需 `docker compose up -d`。镜像名中的 owner 是待替换的发布标识。README 补充具名卷中的 config.yaml 编辑、重启、备份、升级和卸载方法。
-
-两种部署优先使用 Linux ICMP datagram ping socket。容器只在独立网络命名空间内允许对应 GID 发 Ping，不使用特权模式、宿主机网络、Docker socket 或默认 NET_RAW。原生服务检查所在组是否在允许范围内，不自动放宽全机策略。启动时检查 ICMP 权限并显示诊断。受限时仍可直接优选，IP 检测报告不可用，禁止悄悄替换为 TCP 或误判为丢包。TCPING 和下载不需要额外权限。
+使用 `docker compose up -d`，保留 Docker 的默认网络与权限。使用 Linux ICMP datagram socket。启动时检测权限，失败时提示原因，直接优选仍可用。两种安装方式均不修改宿主机内核参数。匿名卷的生命周期和备份方法见 README。
 
 ### 9.3 发布交付物
 
@@ -351,4 +341,4 @@ volumes:
 
 联调使用独立的测试服务器与两个指定测试域名，阿里云选择默认线路 `default`。测试环境参数由运行环境单独提供。仓库、示例配置、构建产物和测试报告中不保存真实登录信息或密钥。Cloudflare 使用限定区域的 API Token，无需账户邮箱。
 
-使用模拟服务商和受控测试区域开展写入与删除测试，覆盖权限失败、限流、分页、结果不确定及重复执行。发布前在 AMD64 和 ARM64 上实测安装、DNS 更新和 Ping 权限。本文中的命令模板和验收条件均为开发计划，尚未发布可安装版本。
+使用模拟服务商和受控测试区域开展写入与删除测试，覆盖权限失败、限流、分页、结果不确定及重复执行。发布前在 AMD64 和 ARM64 上实测安装、DNS 更新和 Ping 权限。

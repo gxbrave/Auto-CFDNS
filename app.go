@@ -239,6 +239,7 @@ func (a *App) execute(ctx context.Context, t Trigger, id string) {
 	r.Options.Endpoints = nil
 	r.Options.Custom = nil
 	a.log("info", id, "任务开始 "+t.Action)
+	a.log("debug", id, "触发来源 "+t.ID)
 	e := a.saveRun(r)
 	if e == nil {
 		e = a.pipeline(ctx, r)
@@ -296,6 +297,7 @@ func (a *App) pipeline(ctx context.Context, r *Run) error {
 			if e != nil {
 				return e
 			}
+			a.log("debug", r.ID, fmt.Sprintf("Ping 收到 %d / 20，丢包 %.1f%%，平均 %.2f ms", r.Ping.Received, r.Ping.Loss, r.Ping.Latency))
 			if r.Ping.healthy(a.cfg.Opt) {
 				r.Message = "检测通过，无需更新"
 				return nil

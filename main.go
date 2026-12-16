@@ -19,6 +19,7 @@ var version = "dev"
 func main() {
 	syscall.Umask(0077)
 	dir := flag.String("data", "data", "数据目录")
+	token := flag.Bool("setup-token", false, "读取首次初始化码")
 	check := flag.Bool("check", false, "校验配置后退出")
 	reset := flag.Bool("reset-admin", false, "清空管理员及会话")
 	backup := flag.Bool("backup", false, "创建配置与数据库备份")
@@ -32,6 +33,12 @@ func main() {
 	must(e)
 	must(os.MkdirAll(root, 0700))
 	file := filepath.Join(root, "config.yaml")
+	if *token {
+		b, e := os.ReadFile(filepath.Join(root, "setup-token"))
+		must(e)
+		fmt.Print(string(b))
+		return
+	}
 	if *check {
 		_, _, e := readConfig(file)
 		must(e)
@@ -54,10 +61,10 @@ func main() {
 		must(writeFile(file, b))
 	}
 	must(os.Chmod(file, 0600))
-	for _, p := range []string{"work-*", ".save-*"} {
+	for _, p := range []string{".acf-task-*", ".save-*"} {
 		paths, _ := filepath.Glob(filepath.Join(root, p))
 		for _, f := range paths {
-			if info, e := os.Lstat(f); e == nil && ((p == "work-*" && info.IsDir()) || (p == ".save-*" && info.Mode().IsRegular())) {
+			if info, e := os.Lstat(f); e == nil && ((p == ".acf-task-*" && info.IsDir()) || (p == ".save-*" && info.Mode().IsRegular())) {
 				os.RemoveAll(f)
 			}
 		}

@@ -1,0 +1,56 @@
+package main
+
+import (
+	"context"
+	"net/netip"
+	"os"
+	"testing"
+	"time"
+)
+
+// Set these only in an isolated integration environment. No live writes in CI.
+func TestLiveDNS(t *testing.T) {
+	for _, c := range []Card{
+		{Provider: "cloudflare", Token: os.Getenv("ACF_CF_TOKEN"), Domains: []string{os.Getenv("ACF_CF_NAME")}, TTL: "auto"},
+		{Provider: "aliyun", Key: os.Getenv("ACF_ALI_KEY"), Secret: os.Getenv("ACF_ALI_SECRET"), Domains: []string{os.Getenv("ACF_ALI_NAME")}, Line: "default", TTL: "auto"},
+	} {
+		t.Run(c.Provider, func(t *testing.T) {
+			if c.Domains[0] == "" {
+				t.Skip("no integration domain")
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			d, err := connect(ctx, c, c.Domains[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			old, err := d.list(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Log("matched records", len(old))
+			if ip := os.Getenv("ACF_SYNC_IP"); ip != "" {
+				if v, err := netip.ParseAddr(ip); err != nil || !public(v) {
+					t.Fatal("invalid test IP")
+				}
+				var change Change
+				if err = d.sync(ctx, ip, &change, func() error { return nil }); err != nil {
+					t.Fatal(err)
+				}
+				t.Log("confirmed", ip, "changed", change.Changed, "cleaned", len(change.Deleted))
+			}
+		})
+	}
+}
+
+func TestContainerPing(t *testing.T) {
+	ip := os.Getenv("ACF_PING_TEST")
+	if ip == "" {
+		t.Skip("container only")
+	}
+	p, err := measure(t.Context(), ip)
+	t.Logf("sent=%d received=%d loss=%.0f%% latency=%.1fms", p.Sent, p.Received, p.Loss, p.Latency)
+	if err != nil || p.Sent != 20 || p.Received == 0 {
+		t.Fatal(err, p)
+	}
+}

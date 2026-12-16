@@ -66,6 +66,13 @@ func (a *App) stream(w writer, r request) {
 func (a *App) configAPI(w writer, r request) {
 	a.edit.Lock()
 	defer a.edit.Unlock()
+	a.mu.Lock()
+	stopping := a.stopping
+	a.mu.Unlock()
+	if stopping && r.Method != "GET" {
+		fail(w, 409, "服务正在重启，请稍后重试")
+		return
+	}
 	prev, b, e := readConfig(a.file)
 	if e != nil {
 		fail(w, 400, e)

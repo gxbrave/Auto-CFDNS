@@ -29,5 +29,6 @@ payload=dict(user="admin",password=secrets.token_hex(16),token=token)
 op.open(u.Request('http://localhost:8080/api/auth/setup',json.dumps(payload).encode(),{'X-Auto-CFDNS':'1'}))
 assert json.load(op.open('http://localhost:8080/api/status'))['ping']
 PY
+docker compose up -d --force-recreate --pull never
 docker compose restart
 curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8080/api/auth/status | grep '"setup":false'

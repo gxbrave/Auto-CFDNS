@@ -153,7 +153,7 @@ func (c *Config) validate() error {
 	}
 	host, port, e := net.SplitHostPort(c.Server.Listen)
 	n, _ := strconv.Atoi(port)
-	if e != nil || net.ParseIP(host) == nil || n < 1 || n > 65535 {
+	if e != nil || net.ParseIP(host).To4() == nil || n < 1 || n > 65535 {
 		return errors.New("监听地址格式应为 IP:端口")
 	}
 	for _, s := range slices.Concat(c.Auth.Allow, c.Auth.Proxies) {
@@ -170,6 +170,10 @@ func (c *Config) validate() error {
 	ids := map[string]bool{}
 	invalid := func(id string) bool { bad := strings.TrimSpace(id) == "" || ids[id]; ids[id] = true; return bad }
 	for i, t := range c.Triggers {
+		if t.Type == "weekly" && len(t.Time) == 5 {
+			t.Time += ":00"
+			c.Triggers[i].Time = t.Time
+		}
 		bad := invalid(t.ID) || len(t.Days) == 0 || (t.Action != "ip_check" && t.Action != "optimize")
 		for _, d := range t.Days {
 			bad = bad || d < 1 || d > 7

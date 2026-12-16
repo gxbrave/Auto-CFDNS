@@ -102,6 +102,11 @@ function updateStatus(v: any) {
 }
 async function load() {
   const data = await api("config");
+  data.config.triggers ??= [];
+  data.config.dns.records ??= [];
+  data.config.optimization.custom_ip_ranges ??= [];
+  data.config.auth.allowed_ips ??= [];
+  data.config.auth.trusted_proxies ??= [];
   rev = data.rev;
   presets.value = data.presets;
   updateStatus(await api("status"));

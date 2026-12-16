@@ -92,6 +92,9 @@ func (d remote) request(ctx context.Context, method, path string, params url.Val
 		}
 		res, e := d.client.Do(req)
 		if ctx.Err() != nil {
+			if res != nil {
+				res.Body.Close()
+			}
 			return ctx.Err()
 		}
 		retry := false

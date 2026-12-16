@@ -261,6 +261,7 @@ func runEngine(ctx context.Context, engine, dir string, o Options, s string, ips
 	}
 	p := Progress{Phase: "延迟检测", Total: len(ips)}
 	progress(p)
+	validDownload := false
 	scanner := bufio.NewScanner(stdout)
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -272,7 +273,9 @@ func runEngine(ctx context.Context, engine, dir string, o Options, s string, ips
 			p.Phase = "下载测速"
 			p.Done = p.Total
 		case strings.HasPrefix(line, "ACF_SPEED "):
-			fmt.Sscanf(line, "ACF_SPEED %d", &p.Downloaded)
+			var positive int
+			fmt.Sscanf(line, "ACF_SPEED %d %d", &p.Downloaded, &positive)
+			validDownload = validDownload || positive == 1
 		default:
 			continue
 		}
@@ -283,6 +286,9 @@ func runEngine(ctx context.Context, engine, dir string, o Options, s string, ips
 	}
 	f, e := os.Open(csvFile)
 	if errors.Is(e, os.ErrNotExist) {
+		if !validDownload && p.Downloaded > 0 {
+			return nil, nil
+		}
 		return nil, errors.New("未找到符合阈值的 IP")
 	}
 	if e != nil {
@@ -297,7 +303,7 @@ func (a *App) optimize(ctx context.Context, r *Run) error {
 	if e != nil {
 		return e
 	}
-	dir, e := os.MkdirTemp(a.dir, "work-")
+	dir, e := os.MkdirTemp(a.dir, ".acf-task-")
 	if e != nil {
 		return e
 	}
@@ -311,11 +317,13 @@ func (a *App) optimize(ctx context.Context, r *Run) error {
 	}
 	for _, endpoint := range o.Endpoints {
 		s := endpoint.URL
-		if _, e = tcping(ctx, s); e != nil {
+		ms, err := tcping(ctx, s)
+		if err != nil {
 			a.log("warn", r.ID, "跳过不可达的测速地址")
 			continue
 		}
 		u, _ := url.Parse(s)
+		a.log("debug", r.ID, fmt.Sprintf("TCP %s %.2f ms，候选 %d", u.Host, ms, len(ips)))
 		u.RawQuery = ""
 		r.Endpoint = u.String()
 		a.log("info", r.ID, "使用测速地址 "+u.Host)
