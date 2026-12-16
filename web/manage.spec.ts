@@ -182,6 +182,56 @@ test("初始化、六个页面、自动保存、重启和改密", async ({ page,
     expect(fs.readFileSync(path.join(data, "config.yaml"), "utf8")).toContain(
       secret,
     );
+    const line = page.getByLabel("解析线路");
+    await expect(line).toHaveCount(0);
+    await page.getByText("添加解析卡片").click();
+    await page.getByLabel("服务商").last().selectOption("aliyun");
+    await expect(line).toHaveValue("default");
+    expect(
+      await line
+        .locator("option")
+        .evaluateAll((options) =>
+          options.map((o) => [o.textContent, (o as HTMLOptionElement).value]),
+        ),
+    ).toEqual([
+      ["默认", "default"],
+      ["中国移动", "mobile"],
+      ["中国联通", "unicom"],
+      ["中国电信", "telecom"],
+      ["中国教育网", "edu"],
+      ["中国广电网", "btvn"],
+      ["中国鹏博士", "drpeng"],
+    ]);
+    await line.selectOption({ label: "中国广电网" });
+    await page.getByLabel("AccessKey ID").fill(randomBytes(12).toString("hex"));
+    await page
+      .getByLabel("AccessKey Secret")
+      .fill(randomBytes(20).toString("hex"));
+    await page.getByLabel("解析域名").last().fill("test.example.net");
+    await page.getByLabel("解析域名").last().blur();
+    await expect(state).toHaveText("已保存，待重启");
+    const configFile = path.join(data, "config.yaml");
+    expect(fs.readFileSync(configFile, "utf8")).toContain("line: btvn");
+    await page.reload();
+    await nav("解析设置");
+    await expect(line).toHaveValue("btvn");
+    fs.writeFileSync(
+      configFile,
+      fs
+        .readFileSync(configFile, "utf8")
+        .replace("line: btvn", "line: oversea"),
+    );
+    await page.reload();
+    await nav("解析设置");
+    await expect(line).toHaveValue("oversea");
+    await expect(line.locator("option:checked")).toContainText("oversea");
+    await ttl.last().fill("900");
+    await ttl.last().blur();
+    await expect(state).toHaveText("已保存，待重启");
+    expect(fs.readFileSync(configFile, "utf8")).toContain("line: oversea");
+    await line.selectOption({ label: "中国鹏博士" });
+    await expect(state).toHaveText("已保存，待重启");
+    expect(fs.readFileSync(configFile, "utf8")).toContain("line: drpeng");
     await nav("解析历史");
     await expect(page.getByText("暂无历史记录")).toBeVisible();
     await nav("系统日志");

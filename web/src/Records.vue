@@ -2,7 +2,15 @@
 import { onMounted, ref, computed, watch } from "vue";
 import DownloadTable from "./DownloadTable.vue";
 import { Copy, Search, Download, Inbox } from "lucide-vue-next";
-import { api, time, levels, copy, statuses, notify } from "./client";
+import {
+  api,
+  aliyunLines,
+  time,
+  levels,
+  copy,
+  statuses,
+  notify,
+} from "./client";
 const props = defineProps<{
   logs: boolean;
   zone: string;
@@ -261,7 +269,12 @@ async function changePage(n: number) {
       <article v-if="data.Changes?.length">
         <h3>解析变更</h3>
         <div v-for="(v, i) in data.Changes" :key="i" class="stack">
-          <b>{{ v.Domain }} · {{ v.Provider }} {{ v.Line }}</b>
+          <b
+            >{{ v.Domain }} · {{ v.Provider }}
+            {{
+              v.Provider === "aliyun" ? (aliyunLines.get(v.Line) ?? v.Line) : ""
+            }}</b
+          >
           <div>
             原记录
             <button

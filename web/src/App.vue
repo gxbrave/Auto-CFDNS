@@ -39,6 +39,7 @@ import {
 import Sortable from "sortablejs";
 import {
   api,
+  aliyunLines,
   notify,
   toast,
   params,
@@ -851,8 +852,23 @@ async function inspect(id: string) {
                         placeholder="auto"
                     /></label>
                     <label v-if="d.provider === 'aliyun'"
-                      >解析线路<input v-model="d.line" placeholder="default"
-                    /></label>
+                      >解析线路
+                      <select v-model="d.line">
+                        <option
+                          v-for="[code, label] in aliyunLines"
+                          :key="code"
+                          :value="code"
+                        >
+                          {{ label }}
+                        </option>
+                        <option
+                          v-if="d.line && !aliyunLines.has(d.line)"
+                          :value="d.line"
+                        >
+                          已有线路 · {{ d.line }}
+                        </option>
+                      </select>
+                    </label>
                     <label v-if="d.provider === 'cloudflare'"
                       >API Token<input
                         type="password"

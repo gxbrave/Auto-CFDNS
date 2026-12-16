@@ -76,6 +76,17 @@ export async function copy(text: string) {
   }
   return true;
 }
+// https://help.aliyun.com/zh/dns/pubz-resolve-line-enumeration/
+export const aliyunLines = new Map([
+  ["default", "默认"],
+  ["mobile", "中国移动"],
+  ["unicom", "中国联通"],
+  ["telecom", "中国电信"],
+  ["edu", "中国教育网"],
+  ["btvn", "中国广电网"],
+  ["drpeng", "中国鹏博士"],
+]);
+
 export const levels = ["debug", "info", "warn", "error"];
 export const statuses: Record<string, string> = {
   running: "运行中",
