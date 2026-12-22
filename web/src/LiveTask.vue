@@ -34,6 +34,8 @@ type Progress = {
   Minimum: number;
   Maximum: number;
   Node: boolean;
+  ProbeDone: number;
+  ProbePassed: number;
   Total: number;
   Done: number;
   Timeout: number;
@@ -49,6 +51,14 @@ const panel = ref<HTMLDialogElement>();
 const open = ref(false);
 const frozen = shallowRef<Progress>();
 const list = computed(() => frozen.value || props.p);
+const rowCount = computed(() =>
+  list.value.Node ? list.value.ProbeDone : list.value.Downloaded,
+);
+const showingProbes = computed(
+  () =>
+    props.p.Node &&
+    (props.p.Phase === "节点 204 检测" || props.p.ProbeDone > 0),
+);
 watch(open, (visible) => {
   if (!visible) frozen.value = undefined;
 });
@@ -100,7 +110,10 @@ async function copyIP(ip: string) {
     >
     <template v-else
       >{{ p.Phase }}
-      <strong v-if="p.Phase === '延迟检测'"
+      <strong v-if="showingProbes"
+        >{{ p.ProbeDone }} / {{ p.Qualified }}</strong
+      >
+      <strong v-else-if="p.Phase === '延迟检测'"
         >{{ p.Done }} / {{ p.Total }}</strong
       ></template
     >
@@ -183,7 +196,19 @@ async function copyIP(ip: string) {
             <small>实时速度 · 每 0.5 秒采样</small>
           </div>
         </div>
-        <template v-if="p.Total">
+        <template v-if="showingProbes && p.Qualified">
+          <progress
+            :value="p.ProbeDone"
+            :max="p.Qualified"
+            aria-label="204 检测进度"
+          />
+          <div class="row metrics">
+            <span>204 检测 {{ p.ProbeDone }} / {{ p.Qualified }}</span>
+            <span>通过 {{ p.ProbePassed }}</span>
+            <span>失败 {{ p.ProbeDone - p.ProbePassed }}</span>
+          </div>
+        </template>
+        <template v-else-if="p.Total">
           <progress :value="p.Done" :max="p.Total" aria-label="延迟检测进度" />
           <div class="row metrics">
             <span>延迟检测 {{ p.Done }} / {{ p.Total }}</span>
@@ -203,7 +228,7 @@ async function copyIP(ip: string) {
       <template v-if="list.Attempt">
         <div class="row">
           <div class="actions">
-            <h3>已测速 {{ list.Downloaded }}</h3>
+            <h3>{{ list.Node ? "已检测" : "已测速" }} {{ rowCount }}</h3>
             <button
               class="follow"
               v-if="active || frozen"
@@ -217,25 +242,29 @@ async function copyIP(ip: string) {
             <small v-if="frozen">{{
               frozen.Attempt !== p.Attempt
                 ? "已暂停 · " + frozen.Host
-                : "已暂停 · 新增 " + (p.Downloaded - frozen.Downloaded) + " 条"
+                : list.Node
+                  ? "已暂停"
+                  : "已暂停 · 新增 " +
+                    (p.Downloaded - frozen.Downloaded) +
+                    " 条"
             }}</small>
           </div>
           <small
             ><template v-if="list.Node"
-              >已测 {{ list.Downloaded }} / {{ list.Target }} · 达标
-              {{ list.Passed }}</template
-            ><template v-else
-              >达标 {{ list.Passed }} / {{ list.Target }}</template
-            >
-            · 下限 {{ list.Minimum }} MB/s{{
+              >已下载 {{ list.Downloaded }} · </template
+            >达标 {{ list.Passed }} / {{ list.Target }} · 下限
+            {{ list.Minimum }} MB/s{{
               list.Maximum ? " · 上限 " + list.Maximum + " MB/s" : ""
             }}</small
           >
         </div>
         <DownloadTable
-          v-if="open && list.Downloaded"
+          v-if="open && rowCount"
           :attempt="list.Attempt"
-          :count="list.Downloaded"
+          :count="rowCount"
+          :downloaded="list.Node ? list.Downloaded : undefined"
+          :active="list.Node && !list.Outcome && !list.Best"
+          :current-ip="list.Current.IP"
           :best="list.Best"
           :minimum="list.Minimum"
           :maximum="list.Maximum"
@@ -247,9 +276,13 @@ async function copyIP(ip: string) {
           {{
             frozen
               ? "列表已暂停，打开实时开关查看新增结果。"
-              : active
-                ? "每个 IP 完成下载测速后会自动加入列表。"
-                : "本轮没有完成下载测速的 IP。"
+              : list.Node
+                ? active
+                  ? "每个 IP 完成 204 检测后会自动加入列表。"
+                  : "本轮没有完成检测的 IP。"
+                : active
+                  ? "每个 IP 完成下载测速后会自动加入列表。"
+                  : "本轮没有完成下载测速的 IP。"
           }}
         </p>
         <small

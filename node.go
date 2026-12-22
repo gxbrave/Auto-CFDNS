@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -22,11 +23,22 @@ import (
 )
 
 const nodeChecks = 5
+const candidateChecks = 3
+const probeParallelism = 32
+const probeBatchSize = 256
 const probe204 = "https://www.google.com/generate_204"
 
-// Each candidate gets its own process and transport. This avoids reusing
-// connections, multiplexer sessions or DNS state from the previous candidate.
 func (a *App) startNode(ctx context.Context, proxy obj, ip string) (*http.Client, func(), error) {
+	clients, stop, err := a.startNodeBatch(ctx, proxy, []Result{{IP: ip}})
+	if err != nil {
+		return nil, nil, err
+	}
+	return clients[0], stop, nil
+}
+
+// Each authenticated local user routes to exactly one independent outbound.
+// Batching avoids starting thousands of processes for the 204 phase.
+func (a *App) startNodeBatch(ctx context.Context, proxy obj, rows []Result) ([]*http.Client, func(), error) {
 	dir, e := os.MkdirTemp(a.dir, ".acf-task-")
 	if e != nil {
 		return nil, nil, e
@@ -44,19 +56,32 @@ func (a *App) startNode(ctx context.Context, proxy obj, ip string) (*http.Client
 	}
 	addr := l.Addr().(*net.TCPAddr)
 	password := randomID()
-	p := maps.Clone(proxy)
-	p["server"] = ip
+	proxies := make([]obj, len(rows))
+	users := make([]string, len(rows))
+	rules := make([]string, len(rows), len(rows)+1)
+	clients := make([]*http.Client, len(rows))
+	for i, row := range rows {
+		name := fmt.Sprintf("acf%d", i)
+		p := maps.Clone(proxy)
+		p["server"], p["name"] = row.IP, name
+		proxies[i] = p
+		users[i] = name + ":" + password
+		rules[i] = "IN-USER," + name + "," + name
+		endpoint := &url.URL{Scheme: "http", Host: addr.String(), User: url.UserPassword(name, password)}
+		transport := &http.Transport{Proxy: http.ProxyURL(endpoint), DisableCompression: true, DisableKeepAlives: true}
+		clients[i] = &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	}
 	cfg := obj{
 		"port":           addr.Port,
 		"bind-address":   "127.0.0.1",
 		"allow-lan":      false,
 		"ipv6":           false,
-		"authentication": []string{"acf:" + password},
+		"authentication": users,
 		"mode":           "rule",
 		"log-level":      "silent",
 		"profile":        obj{"store-selected": false},
-		"proxies":        []obj{p},
-		"rules":          []string{"MATCH,ACF"},
+		"proxies":        proxies,
+		"rules":          append(rules, "MATCH,REJECT"),
 	}
 	body, e := yaml.Marshal(cfg)
 	if e == nil {
@@ -91,11 +116,13 @@ func (a *App) startNode(ctx context.Context, proxy obj, ip string) (*http.Client
 				continue
 			}
 			c.Close()
-			endpoint := &url.URL{Scheme: "http", Host: addr.String(), User: url.UserPassword("acf", password)}
-			transport := &http.Transport{Proxy: http.ProxyURL(endpoint), DisableCompression: true, DisableKeepAlives: true}
-			client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 			ready = true
-			return client, func() { transport.CloseIdleConnections(); cleanup() }, nil
+			return clients, func() {
+				for _, client := range clients {
+					client.CloseIdleConnections()
+				}
+				cleanup()
+			}, nil
 		}
 	}
 }
@@ -172,13 +199,188 @@ func sampleDownload(body io.Reader, sample func(float64)) (int64, error) {
 	}
 }
 
-func (a *App) nodeRound(ctx context.Context, dir string, address string, ips map[string]bool, publish func(Progress)) ([]Result, error) {
+// Every TCP candidate gets three independent requests. An unsuccessful request
+// cannot win the minimum, and an all-failed IP never enters the download queue.
+func probeCandidate(ctx context.Context, row Result, measure func() float64) Result {
+	for i := range row.NodeSamples {
+		if ctx.Err() != nil {
+			break
+		}
+		delay := measure()
+		row.NodeSamples[i] = delay
+		if delay > 0 && (row.NodeLatency == 0 || delay < row.NodeLatency) {
+			row.NodeLatency = delay
+		}
+	}
+	row.Completed = time.Now().UnixMilli()
+	return row
+}
+
+func probeBatch(ctx context.Context, rows []Result, clients []*http.Client, record func(int, Result)) {
+	type measurement struct {
+		index int
+		row   Result
+	}
+	jobs := make(chan int, len(rows))
+	for i := range rows {
+		jobs <- i
+	}
+	close(jobs)
+	results := make(chan measurement)
+	var wg sync.WaitGroup
+	for range min(probeParallelism, len(rows)) {
+		wg.Go(func() {
+			for i := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+				row := probeCandidate(ctx, rows[i], func() float64 { return nodeDelay(ctx, clients[i]) })
+				if ctx.Err() != nil {
+					return
+				}
+				results <- measurement{i, row}
+			}
+		})
+	}
+	go func() { wg.Wait(); close(results) }()
+	for m := range results {
+		record(m.index, m.row)
+	}
+}
+
+func rankCandidates(rows []Result) []Result {
+	ranked := slices.DeleteFunc(rows, func(r Result) bool { return r.NodeLatency <= 0 })
+	// Keep CFST's TCP order for equal minimum latencies.
+	slices.SortStableFunc(ranked, func(a, b Result) int { return cmp.Compare(a.NodeLatency, b.NodeLatency) })
+	return ranked
+}
+
+func (a *App) rankNodes(ctx context.Context, proxy obj, rows []Result, p *Progress, publish func(Progress)) ([]Result, error) {
+	p.Phase = "节点 204 检测"
+	p.Qualified = len(rows)
+	p.ProbeRows = make([]Result, 0, len(rows))
+	publish(*p)
+	for batch := range slices.Chunk(rows, probeBatchSize) {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		clients, stop, e := a.startNodeBatch(ctx, proxy, batch)
+		if e != nil {
+			return nil, e
+		}
+		// Only the collector mutates progress. Published prefixes remain immutable.
+		probeBatch(ctx, batch, clients, func(i int, v Result) {
+			batch[i] = v
+			v.ProbeOnly = true
+			p.ProbeRows = append(p.ProbeRows, v)
+			p.ProbeDone++
+			if v.NodeLatency > 0 {
+				p.ProbePassed++
+			}
+			publish(*p)
+		})
+		stop()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+	}
+	ranked := rankCandidates(rows)
+	if len(ranked) == 0 {
+		return nil, errors.New("所有候选均未通过节点 204 检测，请检查节点连通性")
+	}
+	return ranked, nil
+}
+
+// Keep a single pass through the ranked IPs. A failed file may fall back on
+// this same IP. A positive speed outside the limits simply advances to the next IP.
+type nodeFiles struct {
+	endpoints []Endpoint
+	available map[string]bool
+}
+
+func (files *nodeFiles) download(ctx context.Context, client *http.Client, limit time.Duration, p *Progress, publish func(Progress)) float64 {
+	// All fallback attempts share one IP's time budget. Keep the task
+	// context separate so downloadFile can count bytes at the deadline.
+	deadline := time.Now().Add(limit)
+	checkCtx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	for i, ep := range files.endpoints {
+		if checkCtx.Err() != nil {
+			break
+		}
+		ok, checked := files.available[ep.URL]
+		if !checked {
+			_, err := tcping(checkCtx, ep.URL)
+			if checkCtx.Err() != nil {
+				break
+			}
+			ok = err == nil
+			files.available[ep.URL] = ok
+		}
+		if !ok {
+			continue
+		}
+		u, _ := url.Parse(ep.URL)
+		p.Host = u.Host
+		u.RawQuery = ""
+		p.Current.Source = u.String()
+		p.Current.Speed = 0
+		p.Samples = nil
+		publish(*p)
+		speed := downloadFile(ctx, client, ep.URL, time.Until(deadline), func(v float64) { p.sampleRate(v); publish(*p) }).Speed
+		if speed > 0 {
+			// Prefer the first usable file for the remaining candidates.
+			if i > 0 {
+				files.endpoints = slices.Concat([]Endpoint{ep}, files.endpoints[:i], files.endpoints[i+1:])
+			}
+			return speed
+		}
+		if !time.Now().Before(deadline) {
+			// A stalled first file must not block every subsequent IP.
+			files.endpoints = slices.Concat(files.endpoints[i+1:], files.endpoints[:i+1])
+			break
+		}
+	}
+	return 0
+}
+
+func downloadRanked(ctx context.Context, ranked []Result, p *Progress, publish func(Progress), download func() (float64, error)) ([]Result, error) {
+	p.Phase = "节点下载测速"
+	var qualified []Result
+	for _, row := range ranked {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		row.Completed = 0
+		p.Current = row
+		publish(*p)
+		speed, err := download()
+		if err != nil {
+			return nil, err
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if p.finishRow(speed) {
+			qualified = append(qualified, p.Rows[len(p.Rows)-1])
+		}
+		publish(*p)
+		if len(qualified) >= p.Target {
+			break
+		}
+	}
+	slices.SortStableFunc(qualified, func(a, b Result) int { return cmp.Compare(b.Speed, a.Speed) })
+	return qualified, nil
+}
+
+func (a *App) nodeRound(ctx context.Context, dir string, endpoints []Endpoint, ips map[string]bool, publish func(Progress)) ([]Result, error) {
 	o := a.cfg.Node
 	proxy, e := parseProxy(o.Proxy)
 	if e != nil {
 		return nil, e
 	}
 	var p Progress
+	address := endpoints[0].URL
 	rows, e := enginePhase(ctx, a.engine, dir, o.Options, address, ips, func(v Progress) { v.Maximum = o.Maximum; p = v; publish(p) }, proxy["port"].(int))
 	if e != nil {
 		return nil, e
@@ -186,42 +388,17 @@ func (a *App) nodeRound(ctx context.Context, dir string, address string, ips map
 	if len(rows) == 0 {
 		return nil, errors.New("节点端口没有通过 TCP 初筛的 IP")
 	}
-	p.Target = min(o.Count, len(rows))
-	p.Qualified = len(rows)
-	var qualified []Result
-	reachable := false
-	for _, row := range rows[:p.Target] {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		p.Current = row
-		p.Phase = "节点 204 检测"
-		publish(p)
-		client, stop, e := a.startNode(ctx, proxy, row.IP)
-		if e != nil {
-			return nil, e
-		}
-		p.Current.NodeLatency = nodeDelay(ctx, client)
-		speed := 0.0
-		if p.Current.NodeLatency > 0 && ctx.Err() == nil {
-			reachable = true
-			p.Phase = "节点下载测速"
-			publish(p)
-			speed = downloadFile(ctx, client, address, time.Duration(o.Seconds)*time.Second, func(v float64) { p.sampleRate(v); publish(p) }).Speed
-		}
-		stop()
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		p.finishRow(speed)
-		if p.Passed > len(qualified) {
-			qualified = append(qualified, p.Rows[p.Downloaded-1])
-		}
-		publish(p)
+	ranked, e := a.rankNodes(ctx, proxy, rows, &p, publish)
+	if e != nil {
+		return nil, e
 	}
-	if !reachable {
-		return nil, errors.New("入围 IP 均未通过节点 204 检测，请检查节点或增加测速数量")
-	}
-	slices.SortStableFunc(qualified, func(a, b Result) int { return cmp.Compare(b.Speed, a.Speed) })
-	return qualified, nil
+	files := nodeFiles{endpoints: endpoints, available: map[string]bool{address: true}}
+	return downloadRanked(ctx, ranked, &p, publish, func() (float64, error) {
+		client, stop, err := a.startNode(ctx, proxy, p.Current.IP)
+		if err != nil {
+			return 0, err
+		}
+		defer stop()
+		return files.download(ctx, client, time.Duration(o.Seconds)*time.Second, &p, publish), nil
+	})
 }

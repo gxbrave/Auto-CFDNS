@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -182,7 +183,7 @@ func TestRealNodeRound(t *testing.T) {
 	}
 	t.Setenv("SSL_CERT_FILE", roots)
 	tlsCfg := &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
-	var probes, files atomic.Int32
+	var probes, files, firstCount, secondCount atomic.Int32
 	makeNode := func(blocks int) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			if r.Method != "CONNECT" {
@@ -205,8 +206,17 @@ func TestRealNodeRound(t *testing.T) {
 			}
 			if req.Host == "www.google.com" && req.URL.Path == "/generate_204" {
 				probes.Add(1)
+				if blocks == 12 {
+					firstCount.Add(1)
+					time.Sleep(50 * time.Millisecond)
+				} else {
+					secondCount.Add(1)
+				}
 				fmt.Fprint(conn, "HTTP/1.1 204 No Content\r\n\r\n")
 			} else if req.Host == "download.example.org" {
+				if probes.Load() != 6 || firstCount.Load() != 3 || secondCount.Load() != 3 {
+					t.Error("download started before all IPs completed three probes")
+				}
 				files.Add(1)
 				fmt.Fprintf(conn, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n", blocks*16384)
 				for range 12 {
@@ -239,8 +249,8 @@ func TestRealNodeRound(t *testing.T) {
 	}
 	var p Progress
 	sampled := false
-	out, e := a.nodeRound(t.Context(), a.dir, u.String(), ips, func(v Progress) { p = v; sampled = sampled || len(v.Samples) > 0 })
-	if e != nil || len(out) != 2 || !sampled || out[0].IP != "127.0.0.2" || p.Passed != 2 || probes.Load() != 2 || files.Load() != 2 {
+	out, e := a.nodeRound(t.Context(), a.dir, []Endpoint{{URL: u.String()}}, ips, func(v Progress) { p = v; sampled = sampled || len(v.Samples) > 0 })
+	if e != nil || len(out) != 2 || !sampled || out[0].IP != "127.0.0.2" || p.Passed != 2 || p.ProbeDone != 2 || p.ProbePassed != 2 || p.Rows[0].IP != "127.0.0.2" || p.Target != 10 || probes.Load() != 6 || files.Load() != 2 {
 		t.Fatalf("probes=%d downloads=%d p=%+v %v", probes.Load(), files.Load(), p, e)
 	}
 	t.Logf("winner %s, latency %.2f, speed %.2f", out[0].IP, out[0].NodeLatency, out[0].Speed)
@@ -263,6 +273,20 @@ func TestRealNodeRound(t *testing.T) {
 		t.Fatal("missing node export")
 	}
 	proxy, _ := parseProxy(a.cfg.Node.Proxy)
+	// Fill one batch with the slower test server. The single candidate in
+	// the next batch must still be able to win the global ranking.
+	t.Run("across batches", func(t *testing.T) {
+		rows := make([]Result, probeBatchSize+1)
+		for i := range rows {
+			rows[i].IP = "127.0.0.1"
+		}
+		rows[probeBatchSize].IP = "127.0.0.2"
+		var progress Progress
+		ranked, err := a.rankNodes(t.Context(), proxy, rows, &progress, func(Progress) {})
+		if err != nil || progress.ProbeDone != len(rows) || len(ranked) != len(rows) || ranked[0].IP != "127.0.0.2" || firstCount.Load() != 3+3*probeBatchSize || secondCount.Load() != 6 {
+			t.Fatalf("completed=%d ranked=%d first=%d second=%d err=%v", progress.ProbeDone, len(ranked), firstCount.Load(), secondCount.Load(), err)
+		}
+	})
 	ctx, cancel := context.WithCancel(t.Context())
 	_, stop, e := a.startNode(ctx, proxy, "127.0.0.1")
 	if e != nil {
@@ -273,5 +297,185 @@ func TestRealNodeRound(t *testing.T) {
 	stop()
 	if dirs, _ := filepath.Glob(filepath.Join(a.dir, ".acf-task-*")); len(dirs) > 0 {
 		t.Error("node left behind secret temporary files")
+	}
+}
+
+func TestCandidateMinimumAndGlobalOrder(t *testing.T) {
+	samples := [][3]float64{{20, 22, 21}, {200, 10, 160}, {0, 0, 0}, {0, 12, 0}, {30, 35, 10}}
+	var rows []Result
+	for i, trials := range samples {
+		n := 0
+		row := probeCandidate(t.Context(), Result{IP: fmt.Sprint(i)}, func() float64 { n++; return trials[n-1] })
+		if n != 3 || row.NodeSamples != trials {
+			t.Fatal("missing probe", row)
+		}
+		rows = append(rows, row)
+	}
+	ranked := rankCandidates(rows)
+	if len(ranked) != 4 {
+		t.Fatal(ranked)
+	}
+	for i, want := range []string{"1", "4", "3", "0"} {
+		if ranked[i].IP != want {
+			t.Fatal("expected minimum latency and stable ties", ranked)
+		}
+	}
+}
+
+func TestNodeDownloadsCountPassesNotAttempts(t *testing.T) {
+	for _, tc := range []struct{ n, passed, tested int }{{23, 10, 20}, {16, 6, 16}, {10, 0, 10}} {
+		t.Run(fmt.Sprint(tc.n), func(t *testing.T) {
+			ranked := make([]Result, tc.n)
+			for i := range ranked {
+				ranked[i] = Result{IP: fmt.Sprint(i + 1), NodeLatency: float64(i + 1)}
+			}
+			p := Progress{Attempt: "same-run", Node: true, Target: 10, Minimum: 2, Maximum: 11}
+			attempts := 0
+			results, err := downloadRanked(t.Context(), ranked, &p, func(v Progress) {
+				if v.Attempt != "same-run" || v.Downloaded != len(v.Rows) || v.Downloaded > 0 && v.Rows[0].IP != "1" {
+					t.Fatalf("lost earlier rows: %+v", v)
+				}
+			}, func() (float64, error) {
+				attempts++
+				if p.Current.IP != fmt.Sprint(attempts) {
+					t.Fatal("wrong order", p.Current.IP)
+				}
+				if attempts <= 10 {
+					return []float64{0, 1, 12}[attempts%3], nil
+				}
+				return float64(attempts - 9), nil
+			})
+			if err != nil || attempts != tc.tested || p.Downloaded != tc.tested || p.Target != 10 || p.Passed != tc.passed || len(results) != tc.passed {
+				t.Fatal(err, attempts, p.Passed, len(results))
+			}
+			if len(results) > 0 && (results[0].IP != fmt.Sprint(tc.tested) || p.Leader != results[0]) {
+				t.Error("winner", results[0], p.Leader)
+			}
+		})
+	}
+}
+
+func TestNodeFileFallbackKeepsRows(t *testing.T) {
+	first := "https://first.example.org/file"
+	second := "https://other.example.org/file?token=hidden"
+	files := nodeFiles{endpoints: []Endpoint{{URL: first}, {URL: second}}, available: map[string]bool{first: true, second: true}}
+	var calls []string
+	client := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		calls = append(calls, r.URL.Host)
+		code := 200
+		if r.URL.Host == "first.example.org" && len(calls) > 1 {
+			code = 404
+		}
+		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader("file")), Header: http.Header{}}, nil
+	})}
+	p := Progress{Attempt: "one", Target: 5, Minimum: 1e10}
+	publish := func(Progress) {}
+	_, err := downloadRanked(t.Context(), []Result{{IP: "a"}, {IP: "b"}, {IP: "c"}}, &p, publish, func() (float64, error) {
+		return files.download(t.Context(), client, time.Second, &p, publish), nil
+	})
+	if err != nil || strings.Join(calls, ",") != "first.example.org,first.example.org,other.example.org,other.example.org" || len(p.Rows) != 3 || p.Rows[0].Source != first || p.Rows[1].Source != "https://other.example.org/file" || p.Passed != 0 {
+		t.Fatal(err, calls, p.Rows)
+	}
+}
+
+func TestNodeFileDeadline(t *testing.T) {
+	first, second := "https://first.example.org/file", "https://second.example.org/file"
+	files := nodeFiles{endpoints: []Endpoint{{URL: first}, {URL: second}}, available: map[string]bool{first: true, second: true}}
+	calls := 0
+	client := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		calls++
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	})}
+	speed := files.download(t.Context(), client, 30*time.Millisecond, &Progress{}, func(Progress) {})
+	if calls != 1 || speed != 0 || files.endpoints[0].URL != second {
+		t.Fatal("stalled file exceeded one IP budget or blocked fallback", calls, speed)
+	}
+}
+
+func TestProbeArchiveAndLive(t *testing.T) {
+	a := testApp(t)
+	run := &Run{ID: "run", Mode: "node", Start: time.Now(), Status: "failed"}
+	p := Progress{Node: true, Attempt: "probes", ProbeRows: []Result{
+		{IP: "failed", ProbeOnly: true, NodeSamples: [3]float64{}},
+		{IP: "slow", ProbeOnly: true, NodeLatency: 30, NodeSamples: [3]float64{30, 40, 0}},
+		{IP: "fast", ProbeOnly: true, NodeLatency: 10, NodeSamples: [3]float64{10, 15, 20}},
+	}}
+	check := func(q string, first string) []Result {
+		w := httptest.NewRecorder()
+		a.downloads(w, httptest.NewRequest("GET", "/api/tasks/downloads?attempt=probes&offset=0&end=3&"+q, nil))
+		var data struct{ Rows []Result }
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &data) != nil || len(data.Rows) != 3 || data.Rows[0].IP != first || data.Rows[2].IP != "failed" {
+			t.Fatal(q, w.Code, w.Body.String())
+		}
+		return data.Rows
+	}
+	a.last = p
+	check("sort=NodeLatency", "fast")
+	check("sort=NodeLatency&desc=1", "slow")
+	p.Rows = []Result{{IP: "fast", NodeLatency: 10, Speed: 15}}
+	a.last = p
+	for _, n := range []int{1, 0, 1} {
+		got := check(fmt.Sprintf("sort=NodeLatency&downloaded=%d", n), "fast")
+		if got[0].Speed != float64(n*15) || got[0].ProbeOnly != (n == 0) || got[1].IP != "slow" {
+			t.Fatal("merged snapshot", got)
+		}
+	}
+	if err := a.archiveDownloads(run, p); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.saveRun(run); err != nil {
+		t.Fatal(err)
+	}
+	if len(run.Batches) != 1 || run.Batches[0].Count != 3 {
+		t.Fatal(run)
+	}
+	a.last = Progress{}
+	if check("sort=NodeLatency&run=run", "fast")[0].Speed != 15 || !check("sort=NodeLatency&paused=1&downloaded=0", "fast")[0].ProbeOnly {
+		t.Fatal("history or paused list lost")
+	}
+}
+
+func TestProbeConcurrencyAndCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var active, peak atomic.Int32
+	started := make(chan bool, probeParallelism)
+	client := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		n := active.Add(1)
+		defer active.Add(-1)
+		for prev := peak.Load(); prev < n; prev = peak.Load() {
+			if peak.CompareAndSwap(prev, n) {
+				break
+			}
+		}
+		started <- true
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	})}
+	clients := make([]*http.Client, probeBatchSize)
+	for i := range clients {
+		clients[i] = client
+	}
+	done := make(chan bool)
+	go func() {
+		probeBatch(ctx, make([]Result, len(clients)), clients, func(int, Result) { t.Error("canceled probe published") })
+		close(done)
+	}()
+	for range probeParallelism {
+		select {
+		case <-started:
+		case <-time.After(3 * time.Second):
+			t.Fatal("workers did not start")
+		}
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("workers still running")
+	}
+	if peak.Load() != probeParallelism || active.Load() != 0 {
+		t.Fatal("unexpected concurrency", peak.Load(), active.Load())
 	}
 }

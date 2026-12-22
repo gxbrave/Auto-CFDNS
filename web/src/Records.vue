@@ -218,7 +218,10 @@ async function changePage(n: number) {
         </h3>
         <template v-if="data.Batches?.length">
           <div class="row">
-            <h3>下载明细 · {{ data.Batches[batch].Count }} 条</h3>
+            <h3>
+              {{ data.Mode === "node" ? "测速结果" : "下载明细" }} ·
+              {{ data.Batches[batch].Count }} 条
+            </h3>
             <select
               aria-label="测速轮次"
               v-if="data.Batches.length > 1"
@@ -244,7 +247,7 @@ async function changePage(n: number) {
             :zone="zone"
           />
           <small
-            >下载明细含未达标的 IP。CSV 和 JSON 导出保留最终优选结果。</small
+            >测速结果含未达标的 IP。CSV 和 JSON 导出保留最终优选结果。</small
           >
         </template>
         <small v-else-if="data.Endpoint">{{ data.Endpoint }}</small>

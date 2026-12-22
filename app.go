@@ -396,6 +396,9 @@ func (a *App) pipeline(ctx context.Context, r *Run) error {
 		}
 	}
 	r.Message = fmt.Sprintf("%d / %d 个域名同步成功", ok, len(r.Changes))
+	if node {
+		r.Message = fmt.Sprintf("下载达标 %d / %d，%s", len(r.Results), r.Options.Count, r.Message)
+	}
 	if ok < len(r.Changes) {
 		r.Status = "partial"
 		if ok == 0 && !changed {

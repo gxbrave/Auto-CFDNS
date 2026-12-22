@@ -64,6 +64,18 @@ test("实时测速、排序和暂停列表、地址切换和结束快照", async
         const end = Number(url.searchParams.get("end"));
         const offset = Number(url.searchParams.get("offset"));
         const desc = url.searchParams.get("desc") === "1";
+        if (url.searchParams.get("attempt") === "node") {
+          const downloads = Number(url.searchParams.get("downloaded"));
+          const entries = Array.from({ length: end }, (_, i) => ({
+            ...rows[0],
+            IP: "192.0.2." + (i + 1),
+            NodeLatency: i === 22 ? 0 : 20 + i,
+            NodeSamples: [20 + i, 33 + i, 0],
+            ProbeOnly: i >= downloads,
+            Speed: i >= downloads ? 0 : i < 10 ? 4.5 : 16.9,
+          }));
+          return route.fulfill({ json: { rows: entries, end, offset } });
+        }
         const list = Array.from(
           { length: Math.min(96, end - offset) },
           (_, i) => {
@@ -200,4 +212,61 @@ test("实时测速、排序和暂停列表、地址切换和结束快照", async
   await expect(pill).toHaveCount(0);
   await page.getByRole("button", { name: "最近任务" }).click();
   await expect(panel).toBeVisible();
+
+  const node = (Downloaded: number) =>
+    update({
+      ...status,
+      progress: {
+        ...progress,
+        Node: true,
+        Attempt: "node",
+        Qualified: 23,
+        ProbeDone: 23,
+        ProbePassed: 22,
+        Downloaded,
+        Passed: Math.max(0, Downloaded - 10),
+        Phase: Downloaded ? "节点下载测速" : "节点 204 检测",
+        Current: Downloaded
+          ? {
+              ...progress.Current,
+              IP: "192.0.2." + (Downloaded + 1),
+              NodeLatency: 20 + Downloaded,
+            }
+          : {},
+        Leader:
+          Downloaded > 10 ? { ...rows[0], IP: "192.0.2.11", Speed: 16.9 } : {},
+      },
+    });
+  await node(0);
+  await expect(panel.locator("table")).toHaveCount(1);
+  const entries = panel.locator(".entry");
+  await expect(entries).toHaveCount(23);
+  await expect(entries.first()).toContainText("待测速");
+  await expect(entries.last()).toContainText("204 失败");
+  await node(10);
+  await expect(entries.nth(9)).toContainText("低于下限");
+  await expect(entries.nth(10)).toContainText("测速中");
+  await toggle.click();
+  await node(11);
+  await expect(panel.locator(".meter")).toContainText("192.0.2.12");
+  await expect(entries.nth(10)).toContainText("测速中");
+  await toggle.click();
+  await expect(entries.nth(10)).toContainText("16.90 MB/s");
+  await expect(entries.nth(10)).toContainText("达标");
+  expect(
+    await panel.evaluate((el) => el.scrollWidth <= el.clientWidth),
+  ).toBeTruthy();
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await panel.getByRole("button", { name: "节点 204" }).click();
+  await expect(entries.first()).toContainText("20.00 ms");
+  await node(20);
+  await expect(entries.nth(19)).toContainText("达标");
+  await expect(entries).toHaveCount(23);
+  await expect(entries.first()).toContainText("低于下限");
+  await expect(panel).toContainText("达标 10 / 10");
+  await expect(panel.locator("table")).toHaveCount(1);
+  if (process.env.ACF_SCREENSHOTS)
+    await page.screenshot({
+      path: path.join(process.env.ACF_SCREENSHOTS, "node-ranking.png"),
+    });
 });

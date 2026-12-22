@@ -9,6 +9,9 @@ const props = defineProps<{
   minimum: number;
   maximum?: number;
   node?: boolean;
+  downloaded?: number;
+  active?: boolean;
+  currentIp?: string;
   zone: string;
   run?: string;
   paused?: boolean;
@@ -17,6 +20,9 @@ type Row = {
   IP: string;
   Speed: number;
   NodeLatency?: number;
+  NodeSamples?: number[];
+  ProbeOnly?: boolean;
+  Source?: string;
   Latency: number;
   Loss: number;
   Completed: number;
@@ -97,6 +103,7 @@ watch(
     sorted,
     retry,
     () => props.best,
+    () => props.downloaded,
   ],
   async ([attempt, count, from], _, onCleanup) => {
     if (!count || !attempt || from >= count) return;
@@ -113,6 +120,8 @@ watch(
       paused: props.paused ? "1" : "0",
       best: props.best || "",
     });
+    if (props.downloaded !== undefined)
+      query.set("downloaded", String(props.downloaded));
     try {
       const data = await api(
         "tasks/downloads?" + query,
@@ -140,6 +149,8 @@ async function copyIP(ip: string) {
 }
 function verdict(row: Row) {
   if (props.node && !row.NodeLatency) return "204 失败";
+  if (row.ProbeOnly && props.currentIp === row.IP) return "测速中";
+  if (row.ProbeOnly) return props.active ? "待测速" : "未测速";
   if (props.maximum && row.Speed > props.maximum) return "高于上限";
   if (!row.Speed) return "无有效速度";
   if (row.Speed < props.minimum) return "低于下限";
@@ -190,7 +201,7 @@ function verdict(row: Row) {
               </button>
             </th>
             <th v-if="run">收 / 发</th>
-            <th v-if="run">地区</th>
+            <th v-if="run && !node">地区</th>
           </tr>
         </thead>
         <tbody>
@@ -211,18 +222,21 @@ function verdict(row: Row) {
                 {{ r.IP }}<Check v-if="copied === r.IP" /><Copy v-else />
               </button>
             </td>
-            <td>
+            <td v-if="r.ProbeOnly">—</td>
+            <td v-else :title="r.Source">
               <b>{{ r.Speed.toFixed(2) }}</b> MB/s
             </td>
             <td>{{ r.Latency.toFixed(2) }} ms</td>
             <td>{{ r.Loss }}%</td>
             <td
               :class="
-                r.Speed > 0 &&
-                r.Speed >= minimum &&
-                (!maximum || r.Speed <= maximum)
-                  ? 'info'
-                  : 'warm'
+                r.ProbeOnly && r.NodeLatency
+                  ? ''
+                  : r.Speed > 0 &&
+                      r.Speed >= minimum &&
+                      (!maximum || r.Speed <= maximum)
+                    ? 'info'
+                    : 'warm'
               "
             >
               {{ verdict(r) }}
@@ -230,12 +244,19 @@ function verdict(row: Row) {
             <td :title="date.format(r.Completed) + ' · ' + zone">
               {{ clock.format(r.Completed) }}
             </td>
-            <td v-if="node">
+            <td
+              v-if="node"
+              :title="
+                r.NodeSamples?.map((ms) =>
+                  ms > 0 ? ms.toFixed(2) + ' ms' : '失败',
+                ).join(' / ')
+              "
+            >
               <span class="only-mobile">204 </span
               >{{ r.NodeLatency ? r.NodeLatency.toFixed(2) + " ms" : "—" }}
             </td>
             <td v-if="run">{{ r.Received }} / {{ r.Sent }}</td>
-            <td v-if="run">{{ r.Colo || "—" }}</td>
+            <td v-if="run && !node">{{ r.Colo || "—" }}</td>
           </tr>
           <tr
             v-if="count > start + rows.length"

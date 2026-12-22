@@ -32,6 +32,7 @@ node:
     - id: node-test
       kind: custom
       value: "https://speed.cloudflare.com/__down?bytes=50000000"
+  # 全部通过 TCP 初筛的 IP 各测 3 次 204，按最低成功延迟依次下载。仅达标 IP 计数。
   download_count: 10
   min_average_latency_ms: 0
   max_average_latency_ms: 9999

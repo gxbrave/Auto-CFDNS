@@ -198,7 +198,10 @@ func measure(ctx context.Context, ip string) (Ping, error) {
 }
 
 type Result struct {
-	NodeLatency          float64 `json:",omitempty"`
+	NodeLatency          float64                  `json:",omitempty"`
+	NodeSamples          [candidateChecks]float64 `json:",omitzero"`
+	Source               string                   `json:",omitempty"`
+	ProbeOnly            bool                     `json:",omitempty"`
 	Completed            int64
 	IP                   string
 	Sent, Received       int
@@ -256,6 +259,8 @@ type Progress struct {
 	Target, Passed                              int
 	Minimum, Maximum                            float64
 	Node                                        bool
+	ProbeDone, ProbePassed                      int
+	ProbeRows                                   []Result `json:"-"`
 	Current, Leader                             Result
 	Samples                                     []float64
 	// Append only. Published snapshots share immutable prefixes. Never stream
@@ -274,8 +279,12 @@ func (p *Progress) readEvent(line string, ips map[string]bool) bool {
 		fmt.Sscanf(line, "ACF_PROGRESS %d %d", &p.Done, &p.Timeout)
 	case strings.HasPrefix(line, "ACF_DOWNLOAD "):
 		fmt.Sscanf(line, "ACF_DOWNLOAD %d", &p.Qualified)
-		p.Target = min(p.Target, p.Qualified)
-		p.Phase = "下载测速"
+		if p.Node {
+			p.Phase = "节点 204 检测"
+		} else {
+			p.Target = min(p.Target, p.Qualified)
+			p.Phase = "下载测速"
+		}
 		p.Done = p.Total
 	case strings.HasPrefix(line, "ACF_START "):
 		var v Result
@@ -312,19 +321,21 @@ func (p *Progress) sampleRate(rate float64) {
 		p.Samples = p.Samples[1:]
 	}
 }
-func (p *Progress) finishRow(speed float64) {
+func (p *Progress) finishRow(speed float64) bool {
 	row := p.Current
 	row.Speed = speed
 	row.Completed = time.Now().UnixMilli()
 	p.Rows = append(p.Rows, row)
 	p.Downloaded++
-	if speed > 0 && speed >= p.Minimum && (p.Maximum == 0 || speed <= p.Maximum) {
+	passed := speed > 0 && speed >= p.Minimum && (p.Maximum == 0 || speed <= p.Maximum)
+	if passed {
 		p.Passed++
 		if speed > p.Leader.Speed {
 			p.Leader = row
 		}
 	}
 	p.clearSample()
+	return passed
 }
 func validMetric(v float64) bool {
 	return v >= 0 && !math.IsNaN(v) && !math.IsInf(v, 0)
@@ -405,7 +416,7 @@ func (a *App) optimize(ctx context.Context, r *Run) error {
 	if e = os.WriteFile(filepath.Join(dir, "ip.txt"), []byte(lines.String()), 0600); e != nil {
 		return e
 	}
-	for _, endpoint := range o.Endpoints {
+	for index, endpoint := range o.Endpoints {
 		s := endpoint.URL
 		ms, err := tcping(ctx, s)
 		if ctx.Err() != nil {
@@ -423,7 +434,10 @@ func (a *App) optimize(ctx context.Context, r *Run) error {
 		var progress Progress
 		publish := func(p Progress) { progress = p; a.progress(p) }
 		if a.cfg.Mode == "node" {
-			r.Results, e = a.nodeRound(ctx, dir, s, ips, publish)
+			r.Results, e = a.nodeRound(ctx, dir, o.Endpoints[index:], ips, publish)
+			if len(r.Results) > 0 {
+				r.Endpoint = r.Results[0].Source
+			}
 		} else {
 			r.Results, e = runEngine(ctx, a.engine, dir, o, s, ips, publish)
 		}
@@ -432,6 +446,14 @@ func (a *App) optimize(ctx context.Context, r *Run) error {
 		}
 		if e != nil {
 			return e
+		}
+		if a.cfg.Mode == "node" {
+			if len(r.Results) == 0 {
+				return errors.New("所有候选均已测完，没有符合下载速度要求的 IP，保留原解析")
+			}
+			if len(r.Results) < o.Count {
+				a.log("warn", r.ID, fmt.Sprintf("候选已测完，达标 %d / %d，使用其中最快的 IP", len(r.Results), o.Count))
+			}
 		}
 		if len(r.Results) > 0 {
 			r.Best = r.Results[0].IP

@@ -116,7 +116,7 @@ export const nodeParams = params.map(([key, label, unit]) => [
   key,
   (
     {
-      download_count: "入围 IP 数量",
+      download_count: "目标达标 IP 数量",
       min_average_latency_ms: "TCP 延迟下限",
       max_average_latency_ms: "TCP 延迟上限",
       trigger_latency_threshold_ms: "204 触发优选延迟阈值",
