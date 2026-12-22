@@ -7,6 +7,8 @@ const props = defineProps<{
   count: number;
   best: string;
   minimum: number;
+  maximum?: number;
+  node?: boolean;
   zone: string;
   run?: string;
   paused?: boolean;
@@ -14,6 +16,7 @@ const props = defineProps<{
 type Row = {
   IP: string;
   Speed: number;
+  NodeLatency?: number;
   Latency: number;
   Loss: number;
   Completed: number;
@@ -21,14 +24,15 @@ type Row = {
   Received: number;
   Colo: string;
 };
-const columns = [
+const columns = computed(() => [
   ["IP", "IP 地址"],
   ["Speed", "最终速度"],
-  ["Latency", "延迟"],
+  ["Latency", props.node ? "TCP 延迟" : "延迟"],
   ["Loss", "丢包"],
   ["Status", "结果"],
   ["Completed", "完成时间"],
-];
+  ...(props.node ? [["NodeLatency", "节点 204"]] : []),
+]);
 const sort = ref(props.run ? "Speed" : "Completed"),
   desc = ref(true);
 const clock = computed(
@@ -73,7 +77,9 @@ const rows = shallowRef<Row[]>([]),
   error = ref("");
 function orderBy(key: string) {
   desc.value =
-    sort.value === key ? !desc.value : !["IP", "Latency", "Loss"].includes(key);
+    sort.value === key
+      ? !desc.value
+      : !["IP", "Latency", "NodeLatency", "Loss"].includes(key);
   sort.value = key;
   reset();
 }
@@ -133,6 +139,8 @@ async function copyIP(ip: string) {
   }
 }
 function verdict(row: Row) {
+  if (props.node && !row.NodeLatency) return "204 失败";
+  if (props.maximum && row.Speed > props.maximum) return "高于上限";
   if (!row.Speed) return "无有效速度";
   if (row.Speed < props.minimum) return "低于下限";
   return row.IP === props.best ? "最佳" : "达标";
@@ -208,11 +216,23 @@ function verdict(row: Row) {
             </td>
             <td>{{ r.Latency.toFixed(2) }} ms</td>
             <td>{{ r.Loss }}%</td>
-            <td :class="r.Speed > 0 && r.Speed >= minimum ? 'info' : 'warm'">
+            <td
+              :class="
+                r.Speed > 0 &&
+                r.Speed >= minimum &&
+                (!maximum || r.Speed <= maximum)
+                  ? 'info'
+                  : 'warm'
+              "
+            >
               {{ verdict(r) }}
             </td>
             <td :title="date.format(r.Completed) + ' · ' + zone">
               {{ clock.format(r.Completed) }}
+            </td>
+            <td v-if="node">
+              <span class="only-mobile">204 </span
+              >{{ r.NodeLatency ? r.NodeLatency.toFixed(2) + " ms" : "—" }}
             </td>
             <td v-if="run">{{ r.Received }} / {{ r.Sent }}</td>
             <td v-if="run">{{ r.Colo || "—" }}</td>
@@ -276,7 +296,13 @@ th[aria-sort]:not([aria-sort="none"]) button {
 .sort-mobile {
   display: none;
 }
+.only-mobile {
+  display: none;
+}
 @media (max-width: 600px) {
+  .only-mobile {
+    display: inline;
+  }
   .sort-mobile,
   .sort-mobile label {
     display: flex;

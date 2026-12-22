@@ -43,6 +43,7 @@ import {
   notify,
   toast,
   params,
+  nodeParams,
   ApiError,
   time,
   uid,
@@ -54,9 +55,11 @@ import { missingField, savedProviders } from "./draft";
 import LinesInput from "./LinesInput.vue";
 import Records from "./Records.vue";
 import LiveTask from "./LiveTask.vue";
+import NodeCore from "./NodeCore.vue";
 import Comparison from "./Comparison.vue";
 import { useComparison } from "./compare";
 const comparison = useComparison();
+const nodeComparison = useComparison();
 const live = ref<InstanceType<typeof LiveTask>>();
 const tabs = [
   "触发设置",
@@ -102,14 +105,33 @@ let rev = "",
   seq = 0,
   saving: Promise<void> | null = null;
 const days = [1, 2, 3, 4, 5, 6, 7];
-const opt = computed(() => cfg.value?.optimization);
+const hasNode = ref(false);
+const clearNode = ref(false);
+let redacting = false;
+const nodeMode = computed(() => cfg.value?.mode === "node");
+const opt = computed(() =>
+  nodeMode.value ? cfg.value?.node : cfg.value?.optimization,
+);
+watch(nodeMode, () => (ipCount.value = 0));
+function removeNode() {
+  if (!confirm("确认删除已保存的节点并切换到 CFST 优选？重启后生效。")) return;
+  clearNode.value = true;
+  cfg.value.node.proxy = "";
+  cfg.value.mode = "cfst";
+}
 const dns = computed<any[]>(() => cfg.value?.dns.records);
 const active = computed(
   () => cfg.value?.triggers.filter((t: any) => t.enabled).length,
 );
 const progress = computed(() => status.value?.progress);
 const missing = computed(() =>
-  dirty.value && !editing.value ? missingField(cfg.value, providers.value) : "",
+  dirty.value && !editing.value
+    ? missingField(
+        cfg.value,
+        providers.value,
+        hasNode.value && !clearNode.value,
+      )
+    : "",
 );
 const detail = computed(
   () =>
@@ -138,6 +160,7 @@ function startEdit(e: Event) {
   if (
     !(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) ||
     el.type === "checkbox" ||
+    el.type === "file" ||
     el.closest("form, .interval") ||
     tab.value === 3 ||
     tab.value === 4
@@ -165,6 +188,9 @@ async function load() {
   data.config.triggers ??= [];
   data.config.dns.records ??= [];
   data.config.optimization.custom_ip_ranges ??= [];
+  if (data.config.node) data.config.node.custom_ip_ranges ??= [];
+  hasNode.value = !!data.hasNode;
+  data.config.mode ??= "cfst";
   data.config.auth.allowed_ips ??= [];
   data.config.auth.trusted_proxies ??= [];
   rev = data.rev;
@@ -177,6 +203,7 @@ async function load() {
   watch(
     cfg,
     () => {
+      if (redacting) return;
       dirty.value = true;
       seq++;
       saveError.value = undefined;
@@ -211,7 +238,23 @@ async function flush() {
   const submitted = savedProviders(cfg.value);
   saving = (async () => {
     try {
-      const r = await api("config", cfg.value, rev);
+      const submittedProxy = cfg.value.node?.proxy;
+      const r = await api(
+        clearNode.value ? "config?clear_node=1" : "config",
+        cfg.value,
+        rev,
+      );
+      hasNode.value = !!r.hasNode;
+      if (seq === id) clearNode.value = false;
+      if (
+        submittedProxy &&
+        cfg.value.node.proxy === submittedProxy &&
+        document.activeElement?.getAttribute("aria-label") !== "测速节点"
+      ) {
+        redacting = true;
+        cfg.value.node.proxy = "";
+        redacting = false;
+      }
       rev = r.rev;
       providers.value = submitted;
       lockout.value = r.lockout;
@@ -519,7 +562,10 @@ async function inspect(id: string) {
             <p>{{ tips[tab] }}</p>
           </div>
           <div class="actions" v-if="tab === 0">
-            <button @click="run('ip_check')"><Activity />IP 检测</button
+            <button @click="run('ip_check')">
+              <Activity />{{
+                status.mode === "node" ? "IP 连通性检测" : "IP 检测"
+              }}</button
             ><button class="primary" @click="run('optimize')">
               <Play />直接优选
             </button>
@@ -563,7 +609,7 @@ async function inspect(id: string) {
                   </span>
                 </div>
               </div>
-              <p v-if="!status.ping" class="warning">
+              <p v-if="status.mode !== 'node' && !status.ping" class="warning">
                 当前环境未开放 ICMP 权限，IP 检测不可用。直接优选仍可运行。
               </p>
               <TransitionGroup name="fade">
@@ -624,7 +670,9 @@ async function inspect(id: string) {
                     </div>
                     <label
                       >任务类型<select v-model="t.action">
-                        <option value="ip_check">IP 检测</option>
+                        <option value="ip_check">
+                          {{ nodeMode ? "IP 连通性检测" : "IP 检测" }}
+                        </option>
                         <option value="optimize">直接优选</option>
                       </select></label
                     >
@@ -676,6 +724,75 @@ async function inspect(id: string) {
               </div>
             </template>
             <template v-if="tab === 1">
+              <article>
+                <div class="row">
+                  <h3><Activity />优选类型</h3>
+                  <small
+                    >当前生效 ·
+                    {{
+                      status.mode === "node" ? "节点优选" : "CFST优选"
+                    }}</small
+                  >
+                </div>
+                <div class="mode-picker" role="group" aria-label="优选类型">
+                  <button
+                    :class="{ chosen: !nodeMode }"
+                    :aria-pressed="!nodeMode"
+                    @click="cfg.mode = 'cfst'"
+                  >
+                    <Globe2 />CFST优选
+                  </button>
+                  <button
+                    :class="{ chosen: nodeMode }"
+                    :aria-pressed="nodeMode"
+                    @click="cfg.mode = 'node'"
+                  >
+                    <Network />节点优选
+                  </button>
+                </div>
+                <small>{{
+                  nodeMode
+                    ? "固定一个节点，轮换候选 CF IP。通过节点请求 204 并下载测速，将最快达标的 CF IP 写入解析。"
+                    : "使用 CloudflareSpeedTest 直接连接候选 IP 测速。两种模式分别保存配置，重启后切换。"
+                }}</small>
+              </article>
+              <Transition name="fade">
+                <div v-if="nodeMode" class="stack">
+                  <article>
+                    <div class="row">
+                      <h3>
+                        <Network />测速节点
+                        <small v-if="hasNode && !clearNode">已配置</small>
+                      </h3>
+                      <button
+                        class="plain"
+                        v-if="hasNode && !clearNode"
+                        @click="removeNode"
+                      >
+                        <Trash2 />删除节点
+                      </button>
+                    </div>
+                    <textarea
+                      aria-label="测速节点"
+                      rows="4"
+                      v-model="cfg.node.proxy"
+                      spellcheck="false"
+                      autocomplete="off"
+                      :placeholder="
+                        hasNode && !clearNode
+                          ? '已保存，留空保留原节点。粘贴新节点可替换。'
+                          : '粘贴单个 VLESS、VMess、Trojan、SS 链接，或包含一个节点的 proxies YAML'
+                      "
+                    />
+                    <small
+                      >支持 VLESS XHTTP、WebSocket 和 gRPC
+                      等传输。使用原端口、TLS
+                      和传输参数。节点凭据保存在本地配置文件中，网页读取时隐藏。</small
+                    >
+                  </article>
+                  <NodeCore />
+                </div>
+              </Transition>
               <article>
                 <div class="row">
                   <h3><Globe2 />测速地址</h3>
@@ -756,14 +873,20 @@ async function inspect(id: string) {
                 </div>
               </article>
               <Comparison
-                :test="comparison"
+                :key="cfg.mode"
+                :node="nodeMode"
+                :test="nodeMode ? nodeComparison : comparison"
                 :endpoints="opt.endpoints"
-                :active="!!status.id || status.comparing"
+                :active="!!status.id || status.comparing || (nodeMode && dirty)"
               />
               <article>
                 <h3><Activity />测速参数</h3>
                 <div class="grid">
-                  <label v-for="[field, name, unit] in params" :key="field"
+                  <label
+                    v-for="[field, name, unit] in nodeMode
+                      ? nodeParams
+                      : params"
+                    :key="field"
                     >{{ name
                     }}<span class="unit"
                       ><input
@@ -774,7 +897,13 @@ async function inspect(id: string) {
                     ></label
                   >
                 </div>
-                <small
+                <small v-if="nodeMode"
+                  >当前 IP 通过节点请求 Google 204 共 5 次，每次限时 5
+                  秒。失败率或平均延迟超限时启动优选。候选按 TCP
+                  丢包和延迟初筛，入围后各测一次 204，通过后才下载。速度上限为 0
+                  时不限。</small
+                >
+                <small v-else
                   >丢包率上限填 20 即 20%，允许等于阈值。即使设为
                   100%，也需要有效响应。</small
                 >

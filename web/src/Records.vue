@@ -58,6 +58,7 @@ async function search(first = false) {
             id: id.value,
             time: data.value.Start,
             status: data.value.Status,
+            mode: data.value.Mode,
           });
       }
     }
@@ -133,7 +134,9 @@ async function changePage(n: number) {
         >历史记录<select v-model="id">
           <option v-if="!runs.length" value="">暂无记录</option>
           <option v-for="r in runs" :value="r.id" :key="r.id">
-            {{ time(r.time, zone) }} · {{ statuses[r.status] }}
+            {{ time(r.time, zone) }} ·
+            {{ r.mode === "node" ? "节点优选" : "CFST优选" }} ·
+            {{ statuses[r.status] }}
           </option>
         </select></label
       >
@@ -193,14 +196,20 @@ async function changePage(n: number) {
             >
           </div>
         </div>
+        <small
+          >{{ data.Mode === "node" ? "节点优选" : "CFST优选"
+          }}{{ data.CoreVersion ? " · mihomo " + data.CoreVersion : "" }}</small
+        >
         <span>{{ data.Message }}</span>
         <span v-if="data.Old"
-          >检测 IP
+          >{{ data.Mode === "node" ? "节点 204 检测" : "检测 IP" }}
           <button class="plain" @click="copy(data.Old)">
             {{ data.Old }}<Copy />
           </button>
-          · {{ data.Ping.Received }} / {{ data.Ping.Sent }} 包 ·
-          {{ data.Ping.Latency.toFixed(2) }} ms · 丢包
+          · {{ data.Ping.Received }} / {{ data.Ping.Sent }}
+          {{ data.Mode === "node" ? "次" : "包" }} ·
+          {{ data.Ping.Latency.toFixed(2) }} ms ·
+          {{ data.Mode === "node" ? "失败" : "丢包" }}
           {{ data.Ping.Loss }}%</span
         >
         <h3 v-if="data.Best">
@@ -229,6 +238,8 @@ async function changePage(n: number) {
             :count="data.Batches[batch].Count"
             :run="data.ID"
             :minimum="data.Options.min_download_speed_mb_per_sec"
+            :maximum="data.Maximum"
+            :node="data.Mode === 'node'"
             :best="batch === data.Batches.length - 1 ? data.Best : ''"
             :zone="zone"
           />

@@ -12,7 +12,13 @@ import {
 import DownloadTable from "./DownloadTable.vue";
 import { copy, statuses } from "./client";
 
-type Sample = { IP: string; Speed: number; Latency: number; Loss: number };
+type Sample = {
+  NodeLatency?: number;
+  IP: string;
+  Speed: number;
+  Latency: number;
+  Loss: number;
+};
 type Progress = {
   Attempt: string;
   Phase: string;
@@ -26,6 +32,8 @@ type Progress = {
   Target: number;
   Passed: number;
   Minimum: number;
+  Maximum: number;
+  Node: boolean;
   Total: number;
   Done: number;
   Timeout: number;
@@ -121,7 +129,7 @@ async function copyIP(ip: string) {
                 ? statuses[p.Outcome]
                 : p.Phase
           }}</b>
-          <small>{{ p.Host }}</small>
+          <small>{{ p.Node ? "节点优选 · " : "" }}{{ p.Host }}</small>
         </div>
         <div v-if="p.Current.IP" class="meter">
           <div>
@@ -132,8 +140,11 @@ async function copyIP(ip: string) {
             </button>
             <div class="rate">{{ rate }} <small>MB/s</small></div>
             <small
-              >延迟 {{ p.Current.Latency.toFixed(2) }} ms · 丢包
-              {{ p.Current.Loss }}%</small
+              >{{ p.Phase }} · TCP {{ p.Current.Latency.toFixed(2) }} ms
+              <template v-if="p.Current.NodeLatency">
+                · 204 {{ p.Current.NodeLatency.toFixed(2) }} ms</template
+              >
+              · 丢包 {{ p.Current.Loss }}%</small
             >
           </div>
           <div class="chart">
@@ -210,8 +221,15 @@ async function copyIP(ip: string) {
             }}</small>
           </div>
           <small
-            >达标 {{ list.Passed }} / {{ list.Target }} · 下限
-            {{ list.Minimum }} MB/s</small
+            ><template v-if="list.Node"
+              >已测 {{ list.Downloaded }} / {{ list.Target }} · 达标
+              {{ list.Passed }}</template
+            ><template v-else
+              >达标 {{ list.Passed }} / {{ list.Target }}</template
+            >
+            · 下限 {{ list.Minimum }} MB/s{{
+              list.Maximum ? " · 上限 " + list.Maximum + " MB/s" : ""
+            }}</small
           >
         </div>
         <DownloadTable
@@ -220,6 +238,8 @@ async function copyIP(ip: string) {
           :count="list.Downloaded"
           :best="list.Best"
           :minimum="list.Minimum"
+          :maximum="list.Maximum"
+          :node="list.Node"
           :paused="!!frozen"
           :zone="zone"
         />

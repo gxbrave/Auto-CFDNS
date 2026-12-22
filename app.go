@@ -18,6 +18,7 @@ import (
 
 type App struct {
 	dir, file, engine, rev, boot string
+	coreMu                       sync.RWMutex
 	cfg                          Config
 	loc                          *time.Location
 	db                           *sql.DB
@@ -39,6 +40,8 @@ type App struct {
 	events                       map[chan Entry]bool
 }
 type Run struct {
+	Mode, CoreVersion                                        string
+	Maximum                                                  float64
 	ID, Source, Action, Status, Message, Old, Best, Endpoint string
 	Start, End                                               time.Time
 	Ping                                                     Ping
@@ -87,12 +90,13 @@ func openApp(dir, engine string) (*App, error) {
 		db.Close()
 		return nil, e
 	}
-	if conn, e := icmp.ListenPacket("udp4", "0.0.0.0"); e == nil {
-		a.pingOK = true
-		conn.Close()
-	}
-	if !a.pingOK {
-		a.log("warn", "", "ICMP 不可用，请检查 net.ipv4.ping_group_range，直接优选仍可使用")
+	if a.cfg.Mode != "node" {
+		if conn, e := icmp.ListenPacket("udp4", "0.0.0.0"); e == nil {
+			a.pingOK = true
+			conn.Close()
+		} else {
+			a.log("warn", "", "ICMP 不可用，请检查 net.ipv4.ping_group_range，直接优选仍可使用")
+		}
 	}
 	for _, t := range a.cfg.Triggers {
 		if t.Enabled {
@@ -241,10 +245,13 @@ func (a *App) progress(p Progress) {
 }
 func (a *App) execute(ctx context.Context, t Trigger, id string) {
 	defer a.wg.Done()
-	r := &Run{ID: id, Source: t.ID, Action: t.Action, Status: "running", Start: time.Now().UTC(), Options: a.cfg.Opt}
+	r := &Run{ID: id, Source: t.ID, Action: t.Action, Status: "running", Start: time.Now().UTC(), Mode: a.cfg.Mode, Options: a.cfg.options()}
+	if r.Mode == "node" {
+		r.Maximum = a.cfg.Node.Maximum
+	}
 	r.Options.Endpoints = nil
 	r.Options.Custom = nil
-	a.log("info", id, "任务开始 "+t.Action)
+	a.log("info", id, "任务开始 "+t.Action+" · "+a.cfg.Mode)
 	a.log("debug", id, "触发来源 "+t.ID)
 	e := a.saveRun(r)
 	if e == nil {
@@ -301,6 +308,17 @@ func (a *App) pipeline(ctx context.Context, r *Run) error {
 	if len(cards) == 0 {
 		return errors.New("尚未配置解析域名")
 	}
+	node := a.cfg.Mode == "node"
+	if node {
+		if !a.coreMu.TryRLock() {
+			return errors.New("mihomo 正在更新，请稍后再试")
+		}
+		defer a.coreMu.RUnlock()
+		r.CoreVersion = coreVersion(ctx, a.corePath())
+		if r.CoreVersion == "" {
+			return errors.New("mihomo 不可用，请先在优选设置中安装内核")
+		}
+	}
 	if r.Action == "ip_check" {
 		d, e := connect(ctx, cards[0], cards[0].Domains[0])
 		if e != nil {
@@ -312,13 +330,17 @@ func (a *App) pipeline(ctx context.Context, r *Run) error {
 		}
 		if len(records) > 0 {
 			r.Old = records[0].IP
-			a.progress(Progress{Phase: "Ping 检测"})
-			r.Ping, e = measure(ctx, r.Old)
+			if node {
+				r.Ping, e = a.checkNode(ctx, r.Old)
+			} else {
+				a.progress(Progress{Phase: "Ping 检测"})
+				r.Ping, e = measure(ctx, r.Old)
+			}
 			if e != nil {
 				return e
 			}
-			a.log("debug", r.ID, fmt.Sprintf("Ping 收到 %d / 20，丢包 %.1f%%，平均 %.2f ms", r.Ping.Received, r.Ping.Loss, r.Ping.Latency))
-			if r.Ping.healthy(a.cfg.Opt) {
+			a.log("debug", r.ID, fmt.Sprintf("检测成功 %d / %d，失败 %.1f%%，平均 %.2f ms", r.Ping.Received, r.Ping.Sent, r.Ping.Loss, r.Ping.Latency))
+			if r.Ping.passes(a.cfg.options(), node) {
 				r.Message = "检测通过，无需更新"
 				return nil
 			}

@@ -47,16 +47,16 @@ type downloadIndex struct {
 	attempt, key, best, run string
 	rows                    []Result
 	order                   []int
-	minimum                 float64
+	minimum, maximum        float64
 }
 
-func resultLevel(v Result, best string, minSpeed float64) int {
+func resultLevel(v Result, best string, minSpeed, maxSpeed float64) int {
 	switch {
 	case v.IP == best:
 		return 3
 	case v.Speed <= 0:
 		return 0
-	case v.Speed < minSpeed:
+	case v.Speed < minSpeed || maxSpeed > 0 && v.Speed > maxSpeed:
 		return 1
 	default:
 		return 2
@@ -79,12 +79,14 @@ func (d *downloadIndex) window(key string, desc bool, offset, count int) []Resul
 				}
 			case "Speed":
 				values[i] = v.Speed
+			case "NodeLatency":
+				values[i] = v.NodeLatency
 			case "Latency":
 				values[i] = v.Latency
 			case "Loss":
 				values[i] = v.Loss
 			case "Status":
-				values[i] = float64(resultLevel(v, d.best, d.minimum))
+				values[i] = float64(resultLevel(v, d.best, d.minimum, d.maximum))
 			}
 		}
 		slices.SortFunc(order, func(i, j int) int {
@@ -114,7 +116,7 @@ func (a *App) downloadWindow(w writer, r request) {
 	key, id := q.Get("sort"), q.Get("attempt")
 	offset, e := strconv.Atoi(q.Get("offset"))
 	count, err := strconv.Atoi(q.Get("end"))
-	if err != nil || e != nil || count < 1 || offset < 0 || offset >= count || id == "" || !slices.Contains([]string{"Completed", "IP", "Speed", "Latency", "Loss", "Status"}, key) {
+	if err != nil || e != nil || count < 1 || offset < 0 || offset >= count || id == "" || !slices.Contains([]string{"Completed", "IP", "Speed", "Latency", "NodeLatency", "Loss", "Status"}, key) {
 		fail(w, 400, "无效的排序字段或结果范围")
 		return
 	}
@@ -148,18 +150,18 @@ func (a *App) downloadWindow(w writer, r request) {
 		var body []byte
 		var rows []Result
 		var best string
-		var minimum float64
-		if a.db.QueryRowContext(r.Context(), `SELECT downloads.body, CASE WHEN json_extract(runs.body,'$.Batches[#-1].ID')=downloads.id THEN runs.best ELSE '' END, json_extract(runs.body,'$.Options.min_download_speed_mb_per_sec') FROM downloads JOIN runs ON runs.id=downloads.run WHERE downloads.id=? AND downloads.run=?`, id, run).Scan(&body, &best, &minimum) != nil || json.Unmarshal(body, &rows) != nil {
+		var minimum, maximum float64
+		if a.db.QueryRowContext(r.Context(), `SELECT downloads.body, CASE WHEN json_extract(runs.body,'$.Batches[#-1].ID')=downloads.id THEN runs.best ELSE '' END, json_extract(runs.body,'$.Options.min_download_speed_mb_per_sec'),coalesce(json_extract(runs.body,'$.Maximum'),0) FROM downloads JOIN runs ON runs.id=downloads.run WHERE downloads.id=? AND downloads.run=?`, id, run).Scan(&body, &best, &minimum, &maximum) != nil || json.Unmarshal(body, &rows) != nil {
 			d.Unlock()
 			fail(w, 500, "无法读取下载明细")
 			return
 		}
-		d.attempt, d.rows, d.best, d.minimum, d.key, d.run = id, rows, best, minimum, "", run
+		d.attempt, d.rows, d.best, d.minimum, d.maximum, d.key, d.run = id, rows, best, minimum, maximum, "", run
 	} else if run == "" {
 		if d.attempt != id || d.best != p.Best || d.run != "" {
 			d.key = ""
 		}
-		d.attempt, d.rows, d.best, d.minimum, d.run = id, p.Rows, p.Best, p.Minimum, ""
+		d.attempt, d.rows, d.best, d.minimum, d.maximum, d.run = id, p.Rows, p.Best, p.Minimum, p.Maximum, ""
 	}
 	if count > len(d.rows) {
 		d.Unlock()

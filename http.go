@@ -25,7 +25,7 @@ func (a *App) status() obj {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	b, e := os.ReadFile(a.file)
-	return obj{"id": a.activeID, "comparing": a.comparing, "progress": a.current, "last": a.last, "boot": a.boot, "next": maps.Clone(a.next), "restarting": a.stopping, "pending": e != nil || digest(b) != a.rev, "version": version, "ping": a.pingOK, "zone": a.cfg.Server.Zone}
+	return obj{"mode": a.cfg.Mode, "id": a.activeID, "comparing": a.comparing, "progress": a.current, "last": a.last, "boot": a.boot, "next": maps.Clone(a.next), "restarting": a.stopping, "pending": e != nil || digest(b) != a.rev, "version": version, "ping": a.pingOK, "zone": a.cfg.Server.Zone}
 }
 
 // Fetch a bounded page ending at the requested test number. Older pages
@@ -115,7 +115,9 @@ func (a *App) configAPI(w writer, r request) {
 			c.Secret = ""
 			c.Key = ""
 		}
-		send(w, obj{"config": prev, "rev": rev, "presets": presets})
+		configured := prev.Node.Proxy != ""
+		prev.Node.Proxy = ""
+		send(w, obj{"hasNode": configured, "config": prev, "rev": rev, "presets": presets})
 		return
 	}
 	var c Config
@@ -125,6 +127,9 @@ func (a *App) configAPI(w writer, r request) {
 	if r.Header.Get("If-Match") != rev {
 		fail(w, 409, "文件已被其他操作修改，请刷新后重试")
 		return
+	}
+	if c.Node.Proxy == "" && r.URL.Query().Get("clear_node") != "1" {
+		c.Node.Proxy = prev.Node.Proxy
 	}
 	for i := range c.DNS.Cards {
 		d := &c.DNS.Cards[i]
@@ -165,11 +170,12 @@ func (a *App) configAPI(w writer, r request) {
 	}
 	a.log("info", "", "配置已保存，等待重启")
 	ip, _ := a.client(r)
-	send(w, obj{"rev": digest(body), "lockout": len(c.Auth.Allow) > 0 && !match(ip, c.Auth.Allow)})
+	send(w, obj{"hasNode": c.Node.Proxy != "", "rev": digest(body), "lockout": len(c.Auth.Allow) > 0 && !match(ip, c.Auth.Allow)})
 }
 func (a *App) routes() http.Handler {
 	m := http.NewServeMux()
 	a.authRoutes(m)
+	a.coreRoutes(m)
 	for _, pattern := range []string{"GET /api/config", "PUT /api/config", "POST /api/config/validate"} {
 		m.HandleFunc(pattern, a.configAPI)
 	}
@@ -326,7 +332,7 @@ func (a *App) history(w writer, r request) {
 	if path == "runs" {
 		day := q.Get("date")
 		page, _ := strconv.Atoi(q.Get("page"))
-		rows, e := a.db.Query("SELECT id,start,status,best,day FROM runs WHERE day=? OR ?='' ORDER BY start DESC LIMIT 200 OFFSET ?", day, day, max(page, 0)*200)
+		rows, e := a.db.Query("SELECT id,start,status,best,day,coalesce(json_extract(body,'$.Mode'),'cfst') FROM runs WHERE day=? OR ?='' ORDER BY start DESC LIMIT 200 OFFSET ?", day, day, max(page, 0)*200)
 		if e != nil {
 			fail(w, 500, e)
 			return
@@ -334,10 +340,10 @@ func (a *App) history(w writer, r request) {
 		defer rows.Close()
 		data := []obj{}
 		for rows.Next() {
-			var id, status, best, day string
+			var id, status, best, day, mode string
 			var start int64
-			rows.Scan(&id, &start, &status, &best, &day)
-			data = append(data, obj{"id": id, "time": start, "status": status, "best": best, "day": day})
+			rows.Scan(&id, &start, &status, &best, &day, &mode)
+			data = append(data, obj{"id": id, "mode": mode, "time": start, "status": status, "best": best, "day": day})
 		}
 		send(w, data)
 		return
@@ -371,13 +377,21 @@ func (a *App) history(w writer, r request) {
 		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 		c := csv.NewWriter(w)
 		defer c.Flush()
-		c.Write([]string{"IP", "Sent", "Received", "Loss (%)", "Latency (ms)", "Speed (MB/s)", "Completed"})
+		columns := []string{"IP", "Sent", "Received", "Loss (%)", "Latency (ms)", "Speed (MB/s)", "Completed"}
+		if run.Mode == "node" {
+			columns = append(columns, "Node 204 (ms)")
+		}
+		c.Write(columns)
 		for _, v := range run.Results {
 			completed := ""
 			if v.Completed > 0 {
 				completed = time.UnixMilli(v.Completed).In(a.loc).Format(time.RFC3339Nano)
 			}
-			c.Write([]string{v.IP, fmt.Sprint(v.Sent), fmt.Sprint(v.Received), fmt.Sprint(v.Loss), fmt.Sprint(v.Latency), fmt.Sprint(v.Speed), completed})
+			record := []string{v.IP, fmt.Sprint(v.Sent), fmt.Sprint(v.Received), fmt.Sprint(v.Loss), fmt.Sprint(v.Latency), fmt.Sprint(v.Speed), completed}
+			if run.Mode == "node" {
+				record = append(record, fmt.Sprint(v.NodeLatency))
+			}
+			c.Write(record)
 		}
 		return
 	}

@@ -6,6 +6,7 @@ const props = defineProps<{
   test: ReturnType<typeof useComparison>;
   endpoints: { value: string }[];
   active: boolean;
+  node?: boolean;
 }>();
 const s = props.test.state;
 const peak = computed(() =>
@@ -23,12 +24,17 @@ function label(url: string) {
 <template>
   <article>
     <div class="row">
-      <h3><Gauge />单 IP 下载测速</h3>
+      <h3><Gauge />{{ node ? "节点单 IP 下载测速" : "单 IP 下载测速" }}</h3>
       <small v-if="s.items.length"
-        >{{ s.startedIP }} · {{ s.done }} / {{ s.items.length }}</small
+        >{{ s.startedIP }} · {{ s.done }} / {{ s.items.length
+        }}{{
+          s.items[0]?.NodeLatency
+            ? " · 204 " + s.items[0].NodeLatency.toFixed(2) + " ms"
+            : ""
+        }}</small
       >
     </div>
-    <form class="filters" @submit.prevent="test.start(endpoints)">
+    <form class="filters" @submit.prevent="test.start(endpoints, node)">
       <label
         >测试 IP<input
           v-model.trim="s.ip"
@@ -55,7 +61,11 @@ function label(url: string) {
       </button>
     </form>
     <small
-      >从服务器按上方顺序逐个下载，统计实际平均速度。测速会消耗流量，期间跳过定时任务，不会更新解析。</small
+      >{{
+        node
+          ? "使用已保存的节点和指定 IP，先验证 204 再依次下载。无需重启。"
+          : "从服务器按上方顺序逐个下载，统计实际平均速度。"
+      }}测速会消耗流量，期间跳过定时任务，不会更新解析。</small
     >
     <p v-if="s.message" class="warm" role="status">{{ s.message }}</p>
     <div v-for="(item, i) of s.items" :key="i" class="comparison">

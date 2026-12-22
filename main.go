@@ -44,6 +44,7 @@ func main() {
 	reset := flag.Bool("reset-admin", false, "清空管理员及会话")
 	backup := flag.Bool("backup", false, "创建配置与数据库备份")
 	ver := flag.Bool("version", false, "显示版本")
+	core := flag.String("install-mihomo", "", "安装 mihomo，填 github 或本地官方内核路径")
 	flag.Parse()
 	if *ver {
 		fmt.Println(version)
@@ -73,6 +74,22 @@ func main() {
 			log.Fatal("数据目录已被占用，请检查是否有其他实例正在使用该目录")
 		}
 		log.Fatalf("无法锁定 %s，%v", lock.Name(), err)
+	}
+	if *core != "" {
+		var src *os.File
+		app := App{dir: root}
+		var tag string
+		if *core == "github" {
+			tag, e = app.installCore(context.Background(), nil)
+		} else {
+			src, e = os.Open(*core)
+			must(e)
+			defer src.Close()
+			tag, e = app.installCore(context.Background(), src)
+		}
+		must(e)
+		fmt.Println("mihomo", tag)
+		return
 	}
 	if _, e := os.Stat(file); os.IsNotExist(e) {
 		cfg := defaults()

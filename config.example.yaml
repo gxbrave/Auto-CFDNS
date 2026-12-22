@@ -22,6 +22,25 @@ triggers:
     interval: 6h
     weekdays: [1, 2, 3, 4, 5]
     action: optimize
+# 旧配置默认 cfst。切换为 node 前请安装 mihomo 并填写节点。
+mode: cfst
+node:
+  # 使用一条分享链接，或用 proxy: | 书写多行 proxies YAML，详见 README。
+  proxy: ""
+  # 可省略 endpoints 来使用四个内置地址
+  endpoints:
+    - id: node-test
+      kind: custom
+      value: "https://speed.cloudflare.com/__down?bytes=50000000"
+  download_count: 10
+  min_average_latency_ms: 0
+  max_average_latency_ms: 9999
+  trigger_latency_threshold_ms: 1000
+  min_download_speed_mb_per_sec: 0
+  max_download_speed_mb_per_sec: 0
+  download_time_seconds: 10
+  max_loss_percent: 100
+  custom_ip_ranges: []
 optimization:
   endpoints:
     - id: url-1

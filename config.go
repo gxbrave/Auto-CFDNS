@@ -34,8 +34,10 @@ type Config struct {
 		Allow   []string `json:"allowed_ips" yaml:"allowed_ips"`
 		Proxies []string `json:"trusted_proxies" yaml:"trusted_proxies"`
 	} `json:"auth" yaml:"auth"`
-	Triggers []Trigger `json:"triggers" yaml:"triggers"`
-	Opt      Options   `json:"optimization" yaml:"optimization"`
+	Triggers []Trigger   `json:"triggers" yaml:"triggers"`
+	Mode     string      `json:"mode" yaml:"mode"`
+	Node     NodeOptions `json:"node" yaml:"node"`
+	Opt      Options     `json:"optimization" yaml:"optimization"`
 	DNS      struct {
 		Cards []Card `json:"records" yaml:"records"`
 	} `json:"dns" yaml:"dns"`
@@ -72,6 +74,19 @@ type Options struct {
 	Loss      float64    `json:"max_loss_percent" yaml:"max_loss_percent"`
 	Custom    []string   `json:"custom_ip_ranges" yaml:"custom_ip_ranges"`
 }
+type NodeOptions struct {
+	Options `yaml:",inline"`
+	Proxy   string  `json:"proxy" yaml:"proxy"`
+	Maximum float64 `json:"max_download_speed_mb_per_sec" yaml:"max_download_speed_mb_per_sec"`
+}
+
+func (c Config) options() Options {
+	if c.Mode == "node" {
+		return c.Node.Options
+	}
+	return c.Opt
+}
+
 type Card struct {
 	ID       string   `json:"id" yaml:"id"`
 	Provider string   `json:"provider" yaml:"provider"`
@@ -107,6 +122,13 @@ func defaults() Config {
 	c.Opt = Options{Count: 10, Max: 9999, Threshold: 200, Seconds: 10, Loss: 100, Custom: []string{}}
 	for i, s := range presets {
 		c.Opt.Endpoints = append(c.Opt.Endpoints, Endpoint{fmt.Sprintf("url-%d", i+1), "builtin", s})
+	}
+	c.Mode = "cfst"
+	c.Node.Options = c.Opt
+	c.Node.Threshold = 1000
+	c.Node.Endpoints = slices.Clone(c.Opt.Endpoints)
+	for i := range c.Node.Endpoints {
+		c.Node.Endpoints[i].ID = "node-" + c.Node.Endpoints[i].ID
 	}
 	return c
 }
@@ -195,23 +217,37 @@ func (c *Config) validate() error {
 			return errors.New("启用触发器前请先配置解析域名")
 		}
 	}
-	o := c.Opt
-	if len(o.Endpoints) == 0 || o.Count < 1 || o.Min < 0 || o.Max < o.Min || o.Threshold < 0 || o.Speed < 0 || o.Loss < 0 || o.Loss > 100 || o.Seconds < 1 || o.Seconds > 3600 {
-		return errors.New("优选参数无效，请检查地址、数量、延迟范围、测速时间和丢包率")
+	if c.Mode != "cfst" && c.Mode != "node" {
+		return errors.New("优选类型应为 cfst 或 node")
 	}
-	if _, e := json.Marshal(o); e != nil {
-		return errors.New("优选参数应为有限数值")
-	}
-	for i, v := range o.Endpoints {
-		if invalid(v.ID) || !(v.Kind == "custom" || v.Kind == "builtin" && slices.Contains(presets, v.URL)) {
-			return fmt.Errorf("测速地址 %d 类型或 ID 无效", i+1)
+	if c.Mode == "node" || c.Node.Proxy != "" {
+		if _, err := parseProxy(c.Node.Proxy); err != nil {
+			return err
 		}
-		if _, e := checkURL(v.URL); e != nil {
+	}
+	if !validMetric(c.Node.Maximum) || c.Node.Maximum > 0 && c.Node.Maximum < c.Node.Speed {
+		return errors.New("节点下载速度上限应为 0 或不小于下限")
+	}
+	for _, o := range []Options{c.Opt, c.Node.Options} {
+		if len(o.Endpoints) == 0 || o.Count < 1 || o.Min < 0 || o.Max < o.Min || o.Threshold < 0 || o.Speed < 0 || o.Loss < 0 || o.Loss > 100 || o.Seconds < 1 || o.Seconds > 3600 {
+			return errors.New("优选参数无效，请检查地址、数量、延迟范围、测速时间和丢包率")
+		}
+		if _, e := json.Marshal(o); e != nil {
+			return errors.New("优选参数应为有限数值")
+		}
+		endpointIDs := map[string]bool{}
+		for i, v := range o.Endpoints {
+			if strings.TrimSpace(v.ID) == "" || endpointIDs[v.ID] || !(v.Kind == "custom" || v.Kind == "builtin" && slices.Contains(presets, v.URL)) {
+				return fmt.Errorf("测速地址 %d 类型或 ID 无效", i+1)
+			}
+			endpointIDs[v.ID] = true
+			if _, e := checkURL(v.URL); e != nil {
+				return e
+			}
+		}
+		if _, e := candidates("", o.Custom); e != nil {
 			return e
 		}
-	}
-	if _, e := candidates("", o.Custom); e != nil {
-		return e
 	}
 	seen := map[string]bool{}
 	for i := range c.DNS.Cards {

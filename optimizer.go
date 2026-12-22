@@ -124,7 +124,14 @@ type Ping struct {
 }
 
 func (p Ping) healthy(o Options) bool {
-	return p.Sent == 20 && p.Received > 0 && p.Loss <= o.Loss && p.Latency <= o.Threshold
+	return p.passes(o, false)
+}
+func (p Ping) passes(o Options, node bool) bool {
+	expected := 20
+	if node {
+		expected = nodeChecks
+	}
+	return p.Sent == expected && p.Received > 0 && p.Loss <= o.Loss && p.Latency <= o.Threshold
 }
 func measure(ctx context.Context, ip string) (Ping, error) {
 	var p Ping
@@ -191,6 +198,7 @@ func measure(ctx context.Context, ip string) (Ping, error) {
 }
 
 type Result struct {
+	NodeLatency          float64 `json:",omitempty"`
 	Completed            int64
 	IP                   string
 	Sent, Received       int
@@ -199,6 +207,9 @@ type Result struct {
 }
 
 func parseCSV(r io.Reader, ips map[string]bool, o Options) ([]Result, error) {
+	return parseEngineCSV(r, ips, o, false)
+}
+func parseEngineCSV(r io.Reader, ips map[string]bool, o Options, latencyOnly bool) ([]Result, error) {
 	reader := csv.NewReader(r)
 	reader.FieldsPerRecord = 7
 	if _, e := reader.Read(); e != nil {
@@ -228,7 +239,7 @@ func parseCSV(r io.Reader, ips map[string]bool, o Options) ([]Result, error) {
 			}
 		}
 		v.Loss = 100 * float64(v.Sent-v.Received) / float64(v.Sent)
-		if v.Speed > 0 && v.Speed >= o.Speed && v.Loss <= o.Loss && v.Latency >= float64(o.Min) && v.Latency <= float64(o.Max) {
+		if (latencyOnly || v.Speed > 0 && v.Speed >= o.Speed) && v.Loss <= o.Loss && v.Latency >= float64(o.Min) && v.Latency <= float64(o.Max) {
 			if len(rows) > 0 && rows[len(rows)-1].Speed < v.Speed {
 				return nil, errors.New("测速排序异常")
 			}
@@ -243,7 +254,8 @@ type Progress struct {
 	Total, Done, Timeout, Qualified, Downloaded int
 	Attempt, Host, Best, Outcome                string
 	Target, Passed                              int
-	Minimum                                     float64
+	Minimum, Maximum                            float64
+	Node                                        bool
 	Current, Leader                             Result
 	Samples                                     []float64
 	// Append only. Published snapshots share immutable prefixes. Never stream
@@ -278,11 +290,7 @@ func (p *Progress) readEvent(line string, ips map[string]bool) bool {
 		if n, _ := fmt.Sscanf(line, "ACF_RATE %f", &rate); n != 1 || !validMetric(rate) || p.Current.IP == "" {
 			return false
 		}
-		p.Current.Speed = rate
-		p.Samples = append(p.Samples, rate)
-		if len(p.Samples) > 40 {
-			p.Samples = p.Samples[1:]
-		}
+		p.sampleRate(rate)
 	case strings.HasPrefix(line, "ACF_SPEED "):
 		var index, positive int
 		var speed float64
@@ -290,36 +298,56 @@ func (p *Progress) readEvent(line string, ips map[string]bool) bool {
 		if n != 3 || index != p.Downloaded+1 || index > p.Qualified || !validMetric(speed) || p.Current.IP == "" {
 			return false
 		}
-		row := p.Current
-		row.Speed = speed
-		row.Completed = time.Now().UnixMilli()
-		p.Rows = append(p.Rows, row)
-		p.Downloaded = index
-		if speed > 0 && speed >= p.Minimum {
-			p.Passed++
-			if speed > p.Leader.Speed {
-				p.Leader = row
-			}
-		}
-		p.clearSample()
+		p.finishRow(speed)
 	default:
 		return false
 	}
 	return true
 }
 
+func (p *Progress) sampleRate(rate float64) {
+	p.Current.Speed = rate
+	p.Samples = append(p.Samples, rate)
+	if len(p.Samples) > 40 {
+		p.Samples = p.Samples[1:]
+	}
+}
+func (p *Progress) finishRow(speed float64) {
+	row := p.Current
+	row.Speed = speed
+	row.Completed = time.Now().UnixMilli()
+	p.Rows = append(p.Rows, row)
+	p.Downloaded++
+	if speed > 0 && speed >= p.Minimum && (p.Maximum == 0 || speed <= p.Maximum) {
+		p.Passed++
+		if speed > p.Leader.Speed {
+			p.Leader = row
+		}
+	}
+	p.clearSample()
+}
 func validMetric(v float64) bool {
 	return v >= 0 && !math.IsNaN(v) && !math.IsInf(v, 0)
 }
 
 func runEngine(ctx context.Context, engine, dir string, o Options, s string, ips map[string]bool, progress func(Progress)) ([]Result, error) {
+	return enginePhase(ctx, engine, dir, o, s, ips, progress, 0)
+}
+func enginePhase(ctx context.Context, engine, dir string, o Options, s string, ips map[string]bool, progress func(Progress), nodePort int) ([]Result, error) {
 	u, err := checkURL(s)
 	if err != nil {
 		return nil, err
 	}
 	port := portOf(u)
+	if nodePort != 0 {
+		port = strconv.Itoa(nodePort)
+		s = u.Scheme + "://" + u.Host // The engine needs only the TCP port in node mode.
+	}
 	csvFile := filepath.Join(dir, randomID()+".csv")
 	cmd := exec.CommandContext(ctx, engine, "-f", filepath.Join(dir, "ip.txt"), "-o", csvFile, "-url", s, "-tp", port, "-tl", fmt.Sprint(o.Max), "-tll", fmt.Sprint(o.Min), "-tlr", fmt.Sprint(o.Loss/100), "-sl", fmt.Sprint(o.Speed), "-dt", fmt.Sprint(o.Seconds), "-dn", fmt.Sprint(o.Count), "-p", "0")
+	if nodePort != 0 {
+		cmd.Args = append(cmd.Args, "-dd")
+	}
 	cmd.Dir = dir
 	cmd.Env = []string{"ACF_LATENCY=" + filepath.Join(dir, port+".json")}
 	stdout, e := cmd.StdoutPipe()
@@ -329,7 +357,7 @@ func runEngine(ctx context.Context, engine, dir string, o Options, s string, ips
 	if e = cmd.Start(); e != nil {
 		return nil, errors.New("CFST 无法启动，请检查安装")
 	}
-	p := Progress{Phase: "延迟检测", Total: len(ips), Attempt: randomID(), Host: u.Host, Target: o.Count, Minimum: o.Speed}
+	p := Progress{Node: nodePort != 0, Phase: "延迟检测", Total: len(ips), Attempt: randomID(), Host: u.Host, Target: o.Count, Minimum: o.Speed}
 	progress(p)
 	validDownload := false
 	scanner := bufio.NewScanner(stdout)
@@ -357,10 +385,10 @@ func runEngine(ctx context.Context, engine, dir string, o Options, s string, ips
 		return nil, e
 	}
 	defer f.Close()
-	return parseCSV(io.LimitReader(f, 32<<20), ips, o)
+	return parseEngineCSV(io.LimitReader(f, 32<<20), ips, o, nodePort != 0)
 }
 func (a *App) optimize(ctx context.Context, r *Run) error {
-	o := a.cfg.Opt
+	o := a.cfg.options()
 	ips, e := candidates(builtinIPs, o.Custom)
 	if e != nil {
 		return e
@@ -393,7 +421,12 @@ func (a *App) optimize(ctx context.Context, r *Run) error {
 		r.Endpoint = u.String()
 		a.log("info", r.ID, "使用测速地址 "+u.Host)
 		var progress Progress
-		r.Results, e = runEngine(ctx, a.engine, dir, o, s, ips, func(p Progress) { progress = p; a.progress(p) })
+		publish := func(p Progress) { progress = p; a.progress(p) }
+		if a.cfg.Mode == "node" {
+			r.Results, e = a.nodeRound(ctx, dir, s, ips, publish)
+		} else {
+			r.Results, e = runEngine(ctx, a.engine, dir, o, s, ips, publish)
+		}
 		if err := a.archiveDownloads(r, progress); err != nil {
 			return err
 		}

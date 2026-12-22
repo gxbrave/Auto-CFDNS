@@ -3,6 +3,7 @@ import { onBeforeUnmount, reactive } from "vue";
 type Item = {
   url: string;
   Speed?: number;
+  NodeLatency?: number;
   Elapsed?: number;
   Bytes?: number;
   Error?: string;
@@ -22,7 +23,7 @@ export function useComparison() {
     controller?.abort();
   }
   onBeforeUnmount(stop);
-  async function start(endpoints: { value: string }[]) {
+  async function start(endpoints: { value: string }[], node = false) {
     if (state.running) return;
     const urls = endpoints.map((e) => e.value.trim());
     if (!urls.length || urls.some((v) => !v)) {
@@ -40,6 +41,7 @@ export function useComparison() {
         method: "POST",
         headers: { "X-Auto-CFDNS": "1", "Content-Type": "application/json" },
         body: JSON.stringify({
+          ...(node ? { node: true } : {}),
           ip: state.startedIP,
           seconds: state.seconds,
           urls,

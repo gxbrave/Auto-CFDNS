@@ -1,6 +1,6 @@
 # Auto-CFDNS
 
-基于 [CloudflareSpeedTest](https://github.com/XIU2/CloudflareSpeedTest) 的 IPv4 定时优选服务。支持 Cloudflare 和阿里云混合解析，Web 和纯文件模式共用一份 [config.yaml 示例](config.example.yaml)。两种部署方式均支持 Linux AMD64、ARM64。
+基于 [CloudflareSpeedTest](https://github.com/XIU2/CloudflareSpeedTest) 的 IPv4 定时优选服务。支持直接测速和通过 [mihomo](https://github.com/MetaCubeX/mihomo) 节点测速。支持 Cloudflare 和阿里云混合解析，Web 和纯文件模式共用一份 [config.yaml 示例](config.example.yaml)。两种部署方式均支持 Linux AMD64、ARM64。
 
 ## Docker Compose
 
@@ -58,6 +58,64 @@ Compose 将项目下的 `./data` 映射到容器的 `/data`。在群晖 File Sta
 4. 在「触发设置」添加并启用规则。等待自动保存成功，再点右上角重启。可手动发起 IP 检测或直接优选。重启前继续按原配置运行，改密和注销即时生效。
 5. 在「解析历史」按日期和任务查询、复制 IP 或导出测速结果。默认显示最近有测速结果的任务。系统日志支持实时查看、筛选及 TXT、JSON 下载。
 
+### 节点优选
+
+「优选设置」顶部可以切换 **CFST优选** 和 **节点优选**。两种模式分别保存地址、测速参数和自定义 IP，旧配置默认使用 CFST。节点模式固定一个节点，逐个替换它的连接 IP。写入 DNS 的始终是测速胜出的候选 IPv4。
+
+1. 选择「节点优选」，粘贴单个 mihomo `proxies` YAML 或一条 VLESS、VMess、Trojan、Shadowsocks 分享链接。可使用 VLESS XHTTP（包括 `stream-one`）、WebSocket、gRPC 等传输。复杂参数建议直接用 YAML。仅接收单节点，暂不支持订阅、链式代理、外部插件、外部证书文件或单独指定 XHTTP 下行节点。
+2. 点击「从 GitHub 安装」。程序按架构拉取 [mihomo 官方最新稳定版](https://github.com/MetaCubeX/mihomo/releases/latest)。也可点页面上的文件名，在其他设备下载官方包，再点「手动上传」。安装时校验 SHA-256、架构和版本，成功后原子替换，下次任务直接使用。正在使用内核时更新会被拒绝。CFST 模式不需要安装内核。
+3. 设置 HTTP 或 HTTPS 文件地址和速度上下限。可先用「节点单 IP 下载测速」输入已知可用的 CF IP，通过已保存的节点预览各地址的速度。手动预览无需重启，不会写 DNS。**切换正式任务的优选模式和参数仍需重启。**
+4. 重启后在「触发设置」执行「IP 连通性检测」或「直接优选」。原有的定时和间隔规则会自动使用已生效的模式。实时详情和历史都可以查看 TCP 延迟、204 延迟、下载速度、完成时间和未达标原因。
+
+**IP 连通性检测** 通过服务商 API 取当前 A 记录，将首个 IP 代入节点，经 mihomo 请求 `https://www.google.com/generate_204` 共 5 次，每次限时 5 秒。只有 HTTP 204 算成功。至少成功一次、失败率不超过丢包率上限、成功请求平均延迟不超过触发阈值时结束。阈值默认 1000 ms。没有 A 记录、全部失败或超限时进入优选。节点模式无需 ICMP 权限。
+
+**优选流程** 先按测速地址顺序检查 TCP 连通性。CFST 使用节点原端口测试候选 IPv4，按 TCP 丢包率、平均延迟筛选和排序。每轮取前 N 个入围 IP（默认 10），依次启动仅监听本机回环地址的临时 mihomo，保留原节点端口、TLS 域名和传输参数。每个 IP 先通过节点测一次 204，成功后才通过该节点下载文件。文件重定向不会自动跟随。按实际接收字节数和含连接时间的总耗时算平均速度，速度必须为正且在上下限内，两端均含，速度上限 0 表示不限。速度最快的达标 IP 用于全部域名。连接失败不会退回直连下载。整轮 204 均失败时停止，有 204 成功但无合格下载时尝试下一地址。无结果时保留原 DNS。
+
+**纯配置文件** 在 `config.yaml` 中使用下方结构。节点示例仅展示格式。网页输入框只需粘贴从 `proxies:` 开始的部分。若使用分享链接，将 `proxy` 的值直接设为带引号的完整链接。其他字段见 [config.example.yaml](config.example.yaml)。
+
+```yaml
+mode: node
+node:
+  proxy: |
+    proxies:
+      - name: example
+        type: vless
+        server: edge.example.org
+        port: 443
+        uuid: "替换为自己的 UUID"
+        tls: true
+        servername: edge.example.org
+        network: xhttp
+        xhttp-opts:
+          host: edge.example.org
+          path: /example
+          mode: stream-one
+  download_count: 10
+  download_time_seconds: 10
+  min_download_speed_mb_per_sec: 0
+  max_download_speed_mb_per_sec: 0
+  trigger_latency_threshold_ms: 1000
+  max_loss_percent: 20
+```
+
+关闭 Web 时可在停服后通过命令安装。使用本地文件时，将 `github` 替换为服务用户可读的文件路径。Docker 中可将离线包放在映射目录内，并使用 `/data/文件名`。
+
+```sh
+# Docker Compose
+docker compose stop autocfdns
+docker compose run --rm --no-deps autocfdns -install-mihomo github
+docker compose up -d
+
+# Linux systemd
+sudo systemctl stop autocfdns
+sudo -u autocfdns /opt/autocfdns/autocfdns -data /var/lib/autocfdns -install-mihomo github
+sudo systemctl start autocfdns
+```
+
+离线校验支持官方 `v1.19.35` 的 Linux AMD64 compatible 或 ARM64 标准版 `.gz` 及其解压文件。后续最新稳定版需上传官方 `.gz` 并联网核对 GitHub 发布摘要。反向代理需允许足够大的上传请求。内核保存在数据目录的 `mihomo` 文件中，挂载目录需要允许执行。沿用原有 Compose，无需增加映射端口或容器权限。
+
+节点凭据保存在本地配置文件中，管理页面不回传原文。留空保留原节点，点击「删除节点」会同时切回 CFST。请保护配置和备份，仅使用可信节点及下载地址。测速会消耗节点流量。
+
 ### 立即重启
 
 点击右上角「重启服务」并确认后，服务会先校验已保存的配置，随后立即中断 IP 检测、优选测速或 DNS 更新，清除排队任务并重新启动。中断的任务会记入历史，重启后不会续跑。若配置无效，当前服务继续运行。
@@ -78,7 +136,7 @@ Compose 将项目下的 `./data` 映射到容器的 `/data`。在群晖 File Sta
 
 在「优选设置」的测速地址下方输入一个公网 IPv4，并设置每个地址的最长测试时间（1–3600 秒）。点击「下载测速」后，服务器按当前页面上的顺序逐个测试所有地址，包括自定义地址。可随时停止。切换选项卡后仍在运行，刷新或关闭网页会中止测速。
 
-每次请求连接指定 IP 和 URL 端口，保留原始域名和 HTTPS 证书校验。平均速度按收到的字节数和包含连接在内的实际耗时计算，文件提前下载完成时立即测试下一个。重定向和 HTTP 错误显示状态码，失败后继续测试。下载内容直接丢弃，仍会消耗流量。
+CFST 模式每次请求连接指定 IP 和 URL 端口，保留原始域名和 HTTPS 证书校验。平均速度按收到的字节数和包含连接在内的实际耗时计算，文件提前下载完成时立即测试下一个。重定向和 HTTP 错误显示状态码，失败后继续测试。下载内容直接丢弃，仍会消耗流量。
 
 手动对比与自动任务互斥，对比期间到点的任务会跳过。对比不会写 DNS、调整地址顺序或写入解析历史，结果只保留在当前页面。
 
@@ -105,8 +163,8 @@ Cloudflare 同名已代理 AAAA 或 CNAME 冲突时会报错，不修改这些�
 
 ### 调度与优选规则
 
-- 按周定时可选星期和时分秒。固定间隔从每次服务启动重新计时，到点按星期过滤。每次只执行一个任务，不补跑。直接优选仅可抢占仍在查询或 Ping 的 IP 检测。
-- 只用第一张卡片第一个域名的首条匹配 A 记录，调用服务商 API 获取。发送 20 个 ICMP 包，有应答且丢包率和平均延迟均未超过阈值则结束。无记录、超限或全丢包时进入优选。API 或本地权限错误会中止检测。
+- 按周定时可选星期和时分秒。固定间隔从每次服务启动重新计时，到点按星期过滤。每次只执行一个任务，不补跑。直接优选仅可抢占仍在查询或检测当前 IP 的任务。
+- 只用第一张卡片第一个域名的首条匹配 A 记录，调用服务商 API 获取。CFST 模式发送 20 个 ICMP 包，有应答且丢包率和平均延迟均未超过阈值则结束。无记录、超限或全丢包时进入优选。API 或本地权限错误会中止检测。
 - [内置 IP](ip.txt) 与自定义 IP 合并。单 IP 和 /32 全部保留，更大的网段每个 /24 抽取一个，小网段从自身范围抽一个。最后去重。支持公网 IPv4，单段最大 /12，候选上限 100000。
 - 默认丢包率上限 100%，填 20 表示 20%，设为 0 只通过零丢包。延迟单位 ms，下载速度单位 MB/s。下载数量针对下载测速阶段。只使用符合条件的正速度结果，取第一名。运行时限两小时，失败或无结果不会发布新 IP。
 
@@ -131,7 +189,7 @@ sudo systemctl start autocfdns
 
 忘记密码时，将上述备份命令的 `-backup` 替换为 `-reset-admin`，重新初始化。容器可在停止后用 `docker run --rm --volumes-from auto-cfdns ghcr.io/gxbrave/auto-cfdns:latest -reset-admin`，再启动原容器。白名单误配时在 YAML 中修正 `auth.allowed_ips` 并重启。
 
-若页面提示 ICMP 不可用，请检查运行环境是否支持 Linux ping socket。应用不会修改宿主机内核参数。此时仍可使用直接优选。若列表中第三方文件返回 404，请更换或移除相应地址。
+若页面提示 ICMP 不可用，请检查运行环境是否支持 Linux ping socket。应用不会修改宿主机内核参数。此时仍可使用直接优选或节点模式。若列表中第三方文件返回 404，请更换或移除相应地址。
 
 ## 从源码构建
 
@@ -148,5 +206,7 @@ docker build -t autocfdns:local .
 ```
 
 `dist/autocfdns` 与同目录的 `cfst` 配合使用。发布脚本生成两种 Linux 架构的归档和 SHA256SUMS。GitHub Actions 在原生 AMD64、ARM64 环境分别验证安装、升级、Compose 启动和账户持久化。
+
+节点测速参考了 [miaospeed](https://github.com/AirportR/miaospeed) 的测速思路。mihomo 为按需独立安装的外部程序，源码及许可见 [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo)。
 
 使用 [GPL-3.0](LICENSE)。[engine](engine) 保留 XIU2/CloudflareSpeedTest v2.3.5 的源代码与[修改说明](engine/NOTICE.md)。每个发行版的完整对应源码可从同一 Git 标签下载。

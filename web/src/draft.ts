@@ -1,4 +1,4 @@
-import { intervalSeconds, params } from "./client";
+import { intervalSeconds, params, nodeParams } from "./client";
 
 // The config API redacts credentials. Only a matching saved card can reuse them.
 export function savedProviders(config: any): Map<string, string> {
@@ -6,8 +6,12 @@ export function savedProviders(config: any): Map<string, string> {
 }
 
 // Catch unfinished edits locally. The server remains authoritative for validation.
-export function missingField(config: any, saved: Map<string, string>): string {
-  const { triggers, optimization, dns, auth, server, retention } = config;
+export function missingField(
+  config: any,
+  saved: Map<string, string>,
+  hasNode = false,
+): string {
+  const { triggers, dns, auth, server, retention } = config;
   for (const [i, card] of dns.records.entries()) {
     const name = `解析卡片 ${i + 1}`;
     if (!card.domains.length) return `${name} 请填写解析域名`;
@@ -20,12 +24,19 @@ export function missingField(config: any, saved: Map<string, string>): string {
     )
       return `${name} 请填写阿里云 AccessKey ID 和 Secret`;
   }
-  for (const [i, item] of optimization.endpoints.entries()) {
-    if (!/^https?:\/\/[^/\s?#]+/i.test(item.value))
-      return `测速地址 ${i + 1} 请填写完整的 HTTP 或 HTTPS 地址`;
-  }
-  for (const [key, name] of params) {
-    if (!Number.isFinite(optimization[key])) return `请填写${name}`;
+  if (config.mode === "node" && !hasNode && !config.node.proxy.trim())
+    return "请填写一个测速节点";
+  for (const optimization of [config.optimization, config.node]) {
+    if (!optimization) continue;
+    for (const [i, item] of optimization.endpoints.entries()) {
+      if (!/^https?:\/\/[^/\s?#]+/i.test(item.value))
+        return `测速地址 ${i + 1} 请填写完整的 HTTP 或 HTTPS 地址`;
+    }
+    for (const [key, name] of optimization === config.node
+      ? nodeParams
+      : params) {
+      if (!Number.isFinite(optimization[key])) return `请填写${name}`;
+    }
   }
   for (const [i, rule] of triggers.entries()) {
     if (!rule.weekdays.length) return `规则 ${i + 1} 请至少选择一天`;

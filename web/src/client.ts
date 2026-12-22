@@ -25,10 +25,16 @@ export async function api(
     method: rev ? "PUT" : data === undefined ? "GET" : "POST",
     headers: {
       "X-Auto-CFDNS": "1",
-      "Content-Type": "application/json",
+      "Content-Type":
+        data instanceof File ? "application/octet-stream" : "application/json",
       ...(rev ? { "If-Match": rev } : {}),
     },
-    body: data === undefined ? undefined : JSON.stringify(data),
+    body:
+      data instanceof File
+        ? data
+        : data === undefined
+          ? undefined
+          : JSON.stringify(data),
   });
   const body = await r.json();
   if (!r.ok) {
@@ -106,6 +112,23 @@ export const params = [
   ["trigger_latency_threshold_ms", "触发优选延迟阈值", "ms"],
   ["max_loss_percent", "丢包率上限", "%"],
 ];
+export const nodeParams = params.map(([key, label, unit]) => [
+  key,
+  (
+    {
+      download_count: "入围 IP 数量",
+      min_average_latency_ms: "TCP 延迟下限",
+      max_average_latency_ms: "TCP 延迟上限",
+      trigger_latency_threshold_ms: "204 触发优选延迟阈值",
+    } as Record<string, string>
+  )[key] || label,
+  unit,
+]);
+nodeParams.splice(3, 0, [
+  "max_download_speed_mb_per_sec",
+  "下载速度上限",
+  "MB/s",
+]);
 export function intervalSeconds(s: string) {
   let seconds = 0;
   for (const m of s.matchAll(/(\d+(?:\.\d+)?)(h|m|s)/g)) {

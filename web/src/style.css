@@ -757,3 +757,25 @@ button.task-link {
     transition: none !important;
   }
 }
+
+.mode-picker {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+  background: #f3f6f8;
+  padding: 5px;
+  border-radius: 12px;
+}
+.mode-picker button {
+  width: 100%;
+  padding-block: 12px;
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted);
+}
+.mode-picker .chosen {
+  background: white;
+  border-color: #a9d9d1;
+  color: var(--teal);
+  box-shadow: 0 2px 5px #122d3c0d;
+}
