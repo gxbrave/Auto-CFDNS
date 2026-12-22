@@ -90,6 +90,12 @@ func TestNodeConfig(t *testing.T) {
 	if json.Unmarshal(w.Body.Bytes(), &response) != nil || !response.HasNode || strings.Contains(w.Body.String(), "example-only") {
 		t.Fatal("redaction")
 	}
+	editor := httptest.NewRecorder()
+	a.configAPI(editor, httptest.NewRequest("GET", "/api/config/node", nil))
+	var saved struct{ Proxy, Rev string }
+	if json.Unmarshal(editor.Body.Bytes(), &saved) != nil || saved.Proxy != testNode || saved.Rev != response.Rev {
+		t.Fatal("node editor did not load the saved source")
+	}
 	body, _ := json.Marshal(response.Config)
 	r := httptest.NewRequest("PUT", "/api/config", bytes.NewReader(body))
 	r.Header.Set("If-Match", response.Rev)

@@ -9,7 +9,7 @@ export function savedProviders(config: any): Map<string, string> {
 export function missingField(
   config: any,
   saved: Map<string, string>,
-  hasNode = false,
+  savedNodePending = false,
 ): string {
   const { triggers, dns, auth, server, retention } = config;
   for (const [i, card] of dns.records.entries()) {
@@ -24,7 +24,7 @@ export function missingField(
     )
       return `${name} 请填写阿里云 AccessKey ID 和 Secret`;
   }
-  if (config.mode === "node" && !hasNode && !config.node.proxy.trim())
+  if (config.mode === "node" && !savedNodePending && !config.node.proxy.trim())
     return "请填写一个测速节点";
   for (const optimization of [config.optimization, config.node]) {
     if (!optimization) continue;

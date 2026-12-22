@@ -107,15 +107,46 @@ let rev = "",
 const days = [1, 2, 3, 4, 5, 6, 7];
 const hasNode = ref(false);
 const clearNode = ref(false);
-let redacting = false;
+const savedProxy = ref<string>();
+const nodeReadError = ref("");
+let fillingNode = false;
 const nodeMode = computed(() => cfg.value?.mode === "node");
 const opt = computed(() =>
   nodeMode.value ? cfg.value?.node : cfg.value?.optimization,
 );
 watch(nodeMode, () => (ipCount.value = 0));
+const needsNode = computed(
+  () => hasNode.value && !clearNode.value && savedProxy.value === undefined,
+);
+const nodeRows = computed(() =>
+  Math.max(5, Math.min(18, (cfg.value?.node?.proxy ?? "").split("\n").length)),
+);
+watch([tab, nodeMode], () => {
+  if (tab.value === 1 && nodeMode.value && needsNode.value) void loadNode();
+});
+async function loadNode() {
+  nodeReadError.value = "";
+  const requestedRev = rev;
+  try {
+    const data = await api("config/node");
+    if (saving) await saving;
+    if (!needsNode.value) return;
+    if (data.rev !== requestedRev && data.rev !== rev) {
+      nodeReadError.value = "配置文件已被其他操作修改，请刷新页面后重试。";
+      return;
+    }
+    savedProxy.value = data.proxy;
+    fillingNode = true;
+    cfg.value.node.proxy = data.proxy;
+    fillingNode = false;
+  } catch (e: any) {
+    nodeReadError.value = e.message || "读取节点失败";
+  }
+}
 function removeNode() {
   if (!confirm("确认删除已保存的节点并切换到 CFST 优选？重启后生效。")) return;
   clearNode.value = true;
+  savedProxy.value = undefined;
   cfg.value.node.proxy = "";
   cfg.value.mode = "cfst";
 }
@@ -126,11 +157,7 @@ const active = computed(
 const progress = computed(() => status.value?.progress);
 const missing = computed(() =>
   dirty.value && !editing.value
-    ? missingField(
-        cfg.value,
-        providers.value,
-        hasNode.value && !clearNode.value,
-      )
+    ? missingField(cfg.value, providers.value, needsNode.value)
     : "",
 );
 const detail = computed(
@@ -155,6 +182,7 @@ function scheduleSave() {
   if (dirty.value && !editing.value && !saveError.value)
     timer = window.setTimeout(flush, 500);
 }
+// Run on bubble so v-model receives the new value before save state re-renders the form.
 function startEdit(e: Event) {
   const el = e.target;
   if (
@@ -203,7 +231,7 @@ async function load() {
   watch(
     cfg,
     () => {
-      if (redacting) return;
+      if (fillingNode) return;
       dirty.value = true;
       seq++;
       saveError.value = undefined;
@@ -239,22 +267,19 @@ async function flush() {
   saving = (async () => {
     try {
       const submittedProxy = cfg.value.node?.proxy;
+      // Keep unchanged node credentials out of unrelated configuration writes.
+      const payload =
+        submittedProxy && submittedProxy === savedProxy.value
+          ? { ...cfg.value, node: { ...cfg.value.node, proxy: "" } }
+          : cfg.value;
       const r = await api(
         clearNode.value ? "config?clear_node=1" : "config",
-        cfg.value,
+        payload,
         rev,
       );
       hasNode.value = !!r.hasNode;
+      if (submittedProxy && !clearNode.value) savedProxy.value = submittedProxy;
       if (seq === id) clearNode.value = false;
-      if (
-        submittedProxy &&
-        cfg.value.node.proxy === submittedProxy &&
-        document.activeElement?.getAttribute("aria-label") !== "测速节点"
-      ) {
-        redacting = true;
-        cfg.value.node.proxy = "";
-        redacting = false;
-      }
       rev = r.rev;
       providers.value = submitted;
       lockout.value = r.lockout;
@@ -552,7 +577,7 @@ async function inspect(id: string) {
       </header>
       <div
         class="workspace"
-        @input.capture="startEdit"
+        @input="startEdit"
         @focusout="endEdit"
         @keydown.enter="commitInput"
       >
@@ -764,30 +789,50 @@ async function inspect(id: string) {
                         <Network />测速节点
                         <small v-if="hasNode && !clearNode">已配置</small>
                       </h3>
-                      <button
-                        class="plain"
-                        v-if="hasNode && !clearNode"
-                        @click="removeNode"
+                      <div class="actions" v-if="hasNode && !clearNode">
+                        <button
+                          v-if="savedProxy && cfg.node.proxy !== savedProxy"
+                          class="plain"
+                          @click="cfg.node.proxy = savedProxy"
+                        >
+                          恢复已保存内容
+                        </button>
+                        <button class="plain" @click="removeNode">
+                          <Trash2 />删除节点
+                        </button>
+                      </div>
+                    </div>
+                    <div
+                      v-if="needsNode && nodeReadError"
+                      class="row"
+                      role="alert"
+                    >
+                      <span class="warm">{{ nodeReadError }}</span><button
+                        @click="loadNode"
                       >
-                        <Trash2 />删除节点
+                        重新读取
                       </button>
                     </div>
                     <textarea
                       aria-label="测速节点"
-                      rows="4"
+                      :rows="nodeRows"
                       v-model="cfg.node.proxy"
                       spellcheck="false"
                       autocomplete="off"
+                      autocapitalize="off"
+                      :disabled="needsNode"
                       :placeholder="
-                        hasNode && !clearNode
-                          ? '已保存，留空保留原节点。粘贴新节点可替换。'
+                        needsNode
+                          ? nodeReadError
+                            ? '暂时无法读取节点'
+                            : '正在读取已保存的节点…'
                           : '粘贴单个 VLESS、VMess、Trojan、SS 链接，或包含一个节点的 proxies YAML'
                       "
                     />
                     <small
-                      >支持 VLESS XHTTP、WebSocket 和 gRPC
-                      等传输。使用原端口、TLS
-                      和传输参数。节点凭据保存在本地配置文件中，网页读取时隐藏。</small
+                      >直接粘贴原节点即可。测速时自动替换
+                      server，保留原端口、TLS
+                      和传输参数。此处显示完整凭据，请勿分享截图。</small
                     >
                   </article>
                   <NodeCore />

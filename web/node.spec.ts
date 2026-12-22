@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
 
-test("两种优选模式独立保存，节点保密并支持上传校验和删除", async ({
+test("节点原文按需回显、编辑、重启与删除，独立保存两种模式", async ({
   page,
   request,
 }) => {
@@ -32,6 +32,11 @@ test("两种优选模式独立保存，节点保密并支持上传校验和删�
       )
       .toBe(true);
     expect((await request.get(url + "/api/mihomo")).status()).toBe(401);
+    expect((await request.get(url + "/api/config/node")).status()).toBe(401);
+    let nodeReads = 0;
+    page.on("request", (req) => {
+      if (req.url() === url + "/api/config/node") nodeReads++;
+    });
     await page.goto(url);
     await page.locator("input").first().fill("admin");
     await page.locator("input").last().fill(randomBytes(18).toString("hex"));
@@ -58,11 +63,16 @@ test("两种优选模式独立保存，节点保密并支持上传校验和删�
     await proxy.fill(node);
     await proxy.blur();
     await expect(state).toHaveText("已保存，待重启");
-    await expect(proxy).toHaveValue("");
+    await expect(proxy).toHaveValue(node);
+    expect(nodeReads).toBe(0);
+    const update = page.waitForRequest(
+      (req) => req.url() === url + "/api/config" && req.method() === "PUT",
+    );
     const max = page.getByLabel("下载速度上限");
     await max.fill("15");
     await max.blur();
     await expect(state).toHaveText("已保存，待重启");
+    expect((await update).postDataJSON().node.proxy).toBe("");
     const config = async () =>
       (await page.request.get(url + "/api/config")).json();
     const c = await config();
@@ -100,7 +110,37 @@ test("两种优选模式独立保存，节点保密并支持上传校验和删�
       page.getByRole("button", { name: "IP 连通性检测", exact: true }),
     ).toBeVisible();
     await nav();
-    await expect(proxy).toHaveValue("");
+    await expect(proxy).toHaveValue(node);
+    await expect(state).toHaveText("配置已生效");
+    expect(nodeReads).toBe(1);
+    await proxy.fill("");
+    await proxy.blur();
+    await expect(state).toHaveText("待补全");
+    await page.getByText("恢复已保存内容").click();
+    await expect(proxy).toHaveValue(node);
+    const edited = node.replace("port: 443", "port: 8443");
+    await proxy.fill(edited);
+    await expect(proxy).toHaveValue(edited);
+    await proxy.blur();
+    await expect(state).toHaveText("已保存，待重启");
+    await page.reload();
+    await expect(page.locator("h1")).toHaveText("触发设置");
+    expect(nodeReads).toBe(1);
+    await nav();
+    await expect(proxy).toHaveValue(edited);
+    const share =
+      "trojan://" +
+      secret +
+      "@origin.example.org:443?type=ws&path=%2Fexample#Test";
+    await proxy.fill(share);
+    await proxy.blur();
+    await expect(state).toHaveText("已保存，待重启");
+    await page.reload();
+    await nav();
+    await expect(proxy).toHaveValue(share);
+    const nodeRes = await page.request.get(url + "/api/config/node");
+    expect(nodeRes.headers()["cache-control"]).toBe("no-store");
+    expect((await nodeRes.json()).proxy).toBe(share);
     await page.setViewportSize({ width: 375, height: 810 });
     await expect(max).toHaveValue("15");
     expect(
@@ -111,6 +151,9 @@ test("两种优选模式独立保存，节点保密并支持上传校验和删�
     const after = await config();
     expect(after.config.mode).toBe("cfst");
     expect(after.hasNode).toBe(false);
+    expect(
+      (await (await page.request.get(url + "/api/config/node")).json()).proxy,
+    ).toBe("");
     expect(
       fs.readFileSync(path.join(dir, "config.yaml"), "utf8"),
     ).not.toContain(secret);

@@ -50,7 +50,7 @@ Web 六个选项卡 ── HTTP API / SSE ── 配置管理 ── config.yaml
 
 ### 节点优选扩展（v0.2.0）
 
-- 配置快照用 `mode` 在 `cfst` 与 `node` 间选择，未指定时使用 CFST。两个模式独立保存参数。单节点输入支持 mihomo proxies YAML 和分享链接，保存时校验并在管理接口脱敏。节点原文不进入历史、日志或导出。
+- 配置快照用 `mode` 在 `cfst` 与 `node` 间选择，未指定时使用 CFST。两个模式独立保存参数。单节点输入支持 mihomo proxies YAML 和分享链接，保存时校验。普通配置接口隐藏节点原文，已登录管理员打开节点编辑器时单独读取原文，修改后自动保存。测速只在临时副本里替换 server。节点原文不进入历史、日志或导出。
 - 健康检查与直接优选共享现有调度和抢占规则。节点模式的触发阈值默认 1000 ms。仅在当前 IP 检测通过时跳过优选。直接优选从候选筛选开始。
 - CFST 仅对节点端口进行 TCP 初筛，CIDR 随机抽样，保留单 IP。按丢包和延迟排名取前 N 个。逐 IP 隔离启动带本地认证的 mihomo，保留节点 TLS 和传输配置。单次 204 成功后才下载，按速度上下限过滤并降序排名。仅将获胜的候选 IP 交给原有 DNS 同步流程。
 - 内核可从 GitHub 拉取或手动上传，先校验再替换。服务重启中断子进程并清理临时文件。实时面板和历史统一保存 TCP 和 204 两种延迟，保留每轮已完成的明细。手动单 IP 地址对比不写 DNS。
@@ -267,7 +267,7 @@ POST  /api/auth/setup      /api/auth/login      /api/auth/logout
 POST  /api/auth/password
 GET   /api/status          /api/tasks/current   /api/events
 GET   /api/tasks/downloads?attempt=…&end=…&sort=…&offset=…&desc=…
-GET   /api/config
+GET   /api/config          /api/config/node
 PUT   /api/config          (If-Match)
 POST  /api/config/validate /api/system/restart
 GET   /api/mihomo

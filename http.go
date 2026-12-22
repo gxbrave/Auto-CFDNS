@@ -109,6 +109,11 @@ func (a *App) configAPI(w writer, r request) {
 	}
 	rev := digest(b)
 	if r.Method == "GET" {
+		// Only the authenticated node editor needs the original YAML or link.
+		if r.URL.Path == "/api/config/node" {
+			send(w, obj{"proxy": prev.Node.Proxy, "rev": rev})
+			return
+		}
 		for i := range prev.DNS.Cards {
 			c := &prev.DNS.Cards[i]
 			c.Token = ""
@@ -176,7 +181,7 @@ func (a *App) routes() http.Handler {
 	m := http.NewServeMux()
 	a.authRoutes(m)
 	a.coreRoutes(m)
-	for _, pattern := range []string{"GET /api/config", "PUT /api/config", "POST /api/config/validate"} {
+	for _, pattern := range []string{"GET /api/config", "GET /api/config/node", "PUT /api/config", "POST /api/config/validate"} {
 		m.HandleFunc(pattern, a.configAPI)
 	}
 	for _, path := range []string{"GET /api/status", "GET /api/tasks/current"} {
